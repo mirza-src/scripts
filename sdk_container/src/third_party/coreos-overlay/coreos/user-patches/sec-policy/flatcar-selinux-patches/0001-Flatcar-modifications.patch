@@ -12,19 +12,19 @@ Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
  policy/modules/kernel/corenetwork.if.in |  26 +++
  policy/modules/kernel/corenetwork.te.in |  12 +-
  policy/modules/kernel/files.fc          |   9 +
- policy/modules/kernel/files.if          |  45 ++++
+ policy/modules/kernel/files.if          |  45 +++++
  policy/modules/kernel/filesystem.te     |  10 +
- policy/modules/kernel/kernel.te         | 125 +++++++++++
- policy/modules/services/container.fc    |   6 +
- policy/modules/services/container.te    | 275 +++++++++++++++++++++++-
+ policy/modules/services/container.fc    |  13 ++
+ policy/modules/services/container.te    | 253 +++++++++++++++++++++++-
+ policy/modules/services/docker.te       |  45 +++++
  policy/modules/services/ssh.te          |  13 +-
- policy/modules/system/init.te           |  22 ++
- policy/modules/system/libraries.te      |  11 +
+ policy/modules/system/init.te           |  22 +++
+ policy/modules/system/libraries.te      |  11 ++
  policy/modules/system/locallogin.te     |   9 +-
  policy/modules/system/lvm.te            |  17 ++
  policy/modules/system/systemd.te        |  18 ++
- policy/modules/system/udev.te           |  18 ++
- 18 files changed, 656 insertions(+), 4 deletions(-)
+ policy/modules/system/udev.te           |  23 +++
+ 18 files changed, 565 insertions(+), 5 deletions(-)
 
 diff --git a/config/file_contexts.subs_dist b/config/file_contexts.subs_dist
 index ecce48a..681e897 100644
@@ -261,147 +261,11 @@ index 8eec541..64ac348 100644
  genfscon afs / gen_context(system_u:object_r:nfs_t,s0)
  genfscon dazukofs / gen_context(system_u:object_r:nfs_t,s0)
  genfscon coda / gen_context(system_u:object_r:nfs_t,s0)
-diff --git a/policy/modules/kernel/kernel.te b/policy/modules/kernel/kernel.te
-index 9161da0..3fa9c58 100644
---- a/policy/modules/kernel/kernel.te
-+++ b/policy/modules/kernel/kernel.te
-@@ -388,6 +388,131 @@ files_mounton_default(kernel_t)
- 
- mcs_process_set_categories(kernel_t)
- 
-+#
-+# FLATCAR:
-+#
-+# TODO: What AVCs does this fix?
-+#
-+allow kernel_t self:user_namespace create;
-+
-+#
-+# FLATCAR:
-+#
-+# Occurs in coreos.tls.fetch-urls tests. Haven't pinpointed the cause yet:
-+#
-+# avc:  denied  { add_name } for  pid=[0-9]* comm="bash" name="63" scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=dir permissive=0
-+#
-+# Occurs in kubeadm.v<VERSION>.calico.base and
-+# kubeadm.v<VERSION>.calico.cgroupv1.base:
-+#
-+# avc:  denied  { add_name } for  pid=[0-9]* comm="tee" name="63" scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=dir permissive=0
-+#
-+allow kernel_t self:dir { add_name };
-+
-+#
-+# FLATCAR:
-+#
-+# Occurs in coreos.tls.fetch-urls tests. Haven't pinpointed the cause yet:
-+#
-+# avc:  denied  { create } for  pid=[0-9]* comm="bash" name="63" scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:object_r:kernel_t:s0 tclass=file permissive=0
-+#
-+# Occurs in kubeadm.v<VERSION>.calico.base and
-+# kubeadm.v<VERSION>.calico.cgroupv1.base:
-+#
-+# avc:  denied  { create } for  pid=[0-9]* comm="tee" name="63" scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:object_r:kernel_t:s0 tclass=file permissive=0
-+#
-+allow kernel_t self:file { create };
-+
-+#
-+# FLATCAR:
-+#
-+# Occurs in coreos.tls.fetch-urls tests. Haven't pinpointed the cause
-+# yet:
-+#
-+# avc:  denied  { write } for  pid=[0-9]* comm="bash" name="fd" dev="proc" ino=[0-9]* scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=dir permissive=0
-+#
-+# This one occurs a lot in kubeadm.v<VERSION>.calico.base and
-+# kubeadm.v<VERSION>.calico.cgroupv1.base, is this from mantle's
-+# kola/tests/kubeadm/templates.go?
-+#
-+# avc:  denied  { write } for  pid=[0-9]* comm="tee" name="fd" dev="proc" ino=[0-9]* scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=dir permissive=0
-+#
-+allow kernel_t self:dir { write };
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens a lot in kubeadm.v<VERSION>.<CNI>.cgroupv1.base. No
-+# idea what is this, but looks like a vestige of cgroupv1 support.
-+#
-+# avc:  denied  { audit_read } for  pid=[0-9]* comm="systemd" capability=37  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=1
-+#
-+allow kernel_t self:capability2 { audit_read };
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens in several places, like coreos.selinux.enforce,
-+# cl.network.initramfs.second-boot or coreos.ignition.once. Haven't
-+# pinpointed the cause yet:
-+#
-+# avc:  denied  { checkpoint_restore } for  pid=[0-9]* comm="agetty" capability=40  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=0
-+#
-+allow kernel_t self:capability2 { checkpoint_restore };
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens a lot in kubeadm.v<VERSION>.<CNI>.cgroupv1.base and
-+# kubeadm.v<VERSION>.<CNI>.base for cilium and calico.
-+#
-+# avc:  denied  { watch_reads } for  pid=[0-9]* comm="systemd" path="/run/mount/utab.lock" dev="tmpfs" ino=[0-9]* scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:object_r:mount_runtime_t:s0 tclass=file permissive=0
-+#
-+optional_policy(`
-+	mount_watch_reads_runtime_files(kernel_t)
-+')
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens in cl.update.docker-btrfs-compat, cl.update.oem and cl.update.payload.
-+#
-+# avc:  denied  { perfmon } for  pid=[0-9]* comm="systemd" capability=38  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=1
-+# avc:  denied  { perfmon } for  pid=[0-9]* comm="systemd" capability=38  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=0
-+# avc:  denied  { perfmon } for  pid=[0-9]* comm="runc" capability=38  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=0
-+#
-+allow kernel_t self:capability2 { perfmon };
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens in sysext.zfs.reboot. The kernel module is a part
-+# of sysext, and it probably is labeled wrong.
-+#
-+# avc:  denied  { module_load } for  pid=[0-9]* comm="modprobe" path="/usr/lib/modules/6.6.56-flatcar/extra/spl.ko" dev="overlay" ino=[0-9]* scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:object_r:unlabeled_t:s0 tclass=system permissive=1
-+#
-+allow kernel_t unlabeled_t:system { module_load };
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens in cl.update.docker-btrfs-compat, cl.update.oem and cl.update.payload.
-+#
-+# avc:  denied  { confidentiality } for  pid=[0-9]* comm="systemd-udevd" lockdown_reason="use of tracefs" scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=lockdown permissive=1
-+#
-+allow kernel_t self:lockdown { confidentiality };
-+
-+#
-+# FLATCAR:
-+#
-+# This one happens in cl.update.docker-btrfs-compat, cl.update.oem and cl.update.payload.
-+#
-+# avc:  denied  { bpf } for  pid=[0-9]* comm="systemd" capability=39  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=1
-+# avc:  denied  { bpf } for  pid=[0-9]* comm="systemd" capability=39  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=0
-+# avc:  denied  { bpf } for  pid=[0-9]* comm="runc" capability=39  scontext=system_u:system_r:kernel_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=capability2 permissive=0
-+#
-+allow kernel_t self:capability2 { bpf };
-+
- mls_process_read_all_levels(kernel_t)
- mls_process_write_all_levels(kernel_t)
- mls_file_write_all_levels(kernel_t)
 diff --git a/policy/modules/services/container.fc b/policy/modules/services/container.fc
-index 010387a..ba06195 100644
+index 010387a..7517260 100644
 --- a/policy/modules/services/container.fc
 +++ b/policy/modules/services/container.fc
-@@ -42,6 +42,12 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
+@@ -42,6 +42,19 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
  /etc/cni(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
  /etc/docker(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
  /etc/containerd(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
@@ -411,11 +275,18 @@ index 010387a..ba06195 100644
 +# We keep containerd config in /usr/share, so label it as container_config_t too.
 +#
 +/usr/share/containerd(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
++#
++# FLATCAR:
++#
++# containerd's opt plugin creates /opt/containerd/{bin,lib} at startup for
++# "ctr install". It is engine state, like /var/lib/containerd.
++#
++/opt/containerd(/.*)?		gen_context(system_u:object_r:container_var_lib_t,s0)
  
  /run/containers(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
  /run/crun(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
 diff --git a/policy/modules/services/container.te b/policy/modules/services/container.te
-index 8464148..7d7e1a7 100644
+index 8464148..6952f66 100644
 --- a/policy/modules/services/container.te
 +++ b/policy/modules/services/container.te
 @@ -84,6 +84,52 @@ gen_tunable(container_use_dri, false)
@@ -480,7 +351,29 @@ index 8464148..7d7e1a7 100644
  
  ## <desc>
  ##	<p>
-@@ -1431,3 +1477,230 @@ optional_policy(`
+@@ -1017,7 +1063,20 @@ filetrans_pattern(container_engine_system_domain, container_var_lib_t, container
+ filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "overlay2")
+ filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "overlay2-images")
+ filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "overlay2-layers")
+-filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_file_t, dir, "volumes")
++#
++# FLATCAR:
++#
++# file_contexts labels /var/lib/docker/volumes and
++# /var/lib/containers/storage/volumes container_var_lib_t and only what is
++# below each volume container_file_t ("volumes/[^/]+/.*"), but this name
++# transition made the volumes directory itself, and docker's metadata.db in
++# it, container_file_t. Found as restorecon mismatches:
++# "Would relabel /var/lib/docker/volumes from container_file_t to container_var_lib_t"
++# "Would relabel /var/lib/docker/volumes/metadata.db from container_file_t to container_var_lib_t"
++# Docker and podman both keep the volume content in <volume>/_data.
++#
++#filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_file_t, dir, "volumes")
++filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_file_t, dir, "_data")
+ 
+ allow container_engine_system_domain container_runtime_t:dir { manage_dir_perms relabel_dir_perms watch };
+ allow container_engine_system_domain container_runtime_t:file { mmap_manage_file_perms relabel_file_perms watch };
+@@ -1431,3 +1490,193 @@ optional_policy(`
         unconfined_domain_noaudit(spc_user_t)
         domain_ptrace_all_domains(spc_user_t)
  ')
@@ -502,51 +395,31 @@ index 8464148..7d7e1a7 100644
 +# required for sharing /run for the etcd-wrapper
 +files_mounton_runtime_dirs(container_engine_domain)
 +
-+# this is a hack while the system is not labelled. we need to authorize transition from kernel_t
-+require {
-+	type kernel_t;
-+	type tmpfs_t;
-+	type var_lib_t;
-+	type unconfined_t;
-+}
-+allow kernel_t container_t:process transition;
-+allow initrc_t container_t:process transition;
-+allow kernel_t container_t:process2 nnp_transition;
-+allow kernel_t unconfined_t:process transition;
-+fs_manage_tmpfs_chr_files(container_t)
-+fs_manage_tmpfs_dirs(container_t)
-+fs_manage_tmpfs_files(container_t)
-+fs_manage_tmpfs_sockets(container_t)
-+fs_manage_tmpfs_symlinks(container_t)
-+fs_remount_tmpfs(container_t)
-+kernel_read_messages(container_t)
-+kernel_sigchld(container_t)
-+kernel_use_fds(container_t)
-+allow container_t self:process getcap;
-+files_read_var_lib_files(container_t)
-+files_read_var_lib_symlinks(container_t)
-+term_use_generic_ptys(container_t)
-+term_setattr_generic_ptys(container_t)
-+allow container_t tmpfs_t:chr_file { read write open };
-+allow container_t container_file_t:chr_file { manage_file_perms };
-+allow container_t self:process getpgid;
-+allow container_t container_file_t:file { entrypoint mounton };
-+allow container_t var_lib_t:file { entrypoint execute execute_no_trans };
-+allow container_t kernel_t:fifo_file { getattr ioctl read write open append };
-+allow container_t initrc_t:fifo_file { getattr ioctl read write open append };
-+filetrans_pattern(kernel_t, etc_t, container_file_t, dir, "cni")
++# The unlabelled host ran containerd, dockerd and runc as kernel_t (and,
++# with a labelled /usr but no file context for the daemons, as initrc_t),
++# and container storage was var_lib_t. The rules that made that work
++# (kernel_t/initrc_t transitions into container_t, spc_t and unconfined_t,
++# container_t using kernel_t/initrc_t fds and fifos, kernel_t file type
++# transitions for /etc/cni and /run/flannel, container_t executing and
++# mapping var_lib_t, reading tmp_t and generic tmpfs/pty objects) are gone:
++# the daemons now run as dockerd_t from the docker module and create their
++# files with the container types. See docs/selinux-full-labeling.md.
 +
-+# this is required by flanneld
++# Containers with NET_ADMIN (flanneld, CNI agents) create links whose
++# drivers are modules, which makes the kernel request the module on their
++# behalf; kernel_t is the target because the kernel object is. Refpolicy
++# only dontaudits this. Still hit on the labelled host (stage 2, logged with
++# an auditallow while "ip link add t0 type vxlan" ran in a container):
++#
++# avc:  granted  { module_request } for comm="ip" kmod="rtnl-link-vxlan"
++#   scontext=system_u:system_r:container_t:s0:c502,c581
++#   tcontext=system_u:system_r:kernel_t:s0 tclass=system
++#
++gen_require(`
++	type kernel_t;
++')
 +allow container_t kernel_t:system { module_request };
 +
-+# required by flanneld to write into /run/flannel/subnet.env
-+filetrans_pattern(kernel_t, var_run_t, container_file_t, dir, "flannel")
-+
-+# required for cilium
-+allow kernel_t spc_t:process transition;
-+# required for using cilium cgroup v1
-+allow kernel_t self:perf_event { open cpu kernel read };
-+allow unconfined_t container_file_t:file { entrypoint };
 +
 +#
 +# These ones come from kubeadm.v<VERSION>.<CNI>.base for cilium and calico:
@@ -596,121 +469,157 @@ index 8464148..7d7e1a7 100644
 +#
 +allow container_t self:bpf { map_create };
 +
-+#
-+# FLATCAR:
-+#
-+# These ones happen in docker.base, docker.network and docker.userns.
-+# Basically tests that build some docker images. And these started
-+# breaking after moving to buildx as a backend of docker build.
-+#
-+# avc:  denied  { read } for  pid=[0-9]* comm="echo, sleep, whatever" path="/lib64/libc.so.6" dev="vda9" ino=[0-9]* scontext=system_u:system_r:container_t:s0:c[0-9]*,c[0-9]* tcontext=system_u:object_r:tmp_t:s0 tclass=file permissive=0
-+#
-+allow container_t tmp_t:file { read };
-+
-+# FLATCAR:
-+#
-+# This one happens in some Docker tests (cl.internet, docker.network-openbsd-nc, etc.)
-+# avc:  denied  { map } for  pid=2573 comm="timeout" path="/usr/bin/timeout" dev="overlay" ino=282 scontext=system_u:system_r:container_t:s0:c183,c497 tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0
-+# or
-+# avc:  denied  { map } for  pid=2516 comm="ping" path="/bin/ping" dev="overlay" ino=221 scontext=system_u:system_r:container_t:s0:c307,c961 tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0
-+allow container_t var_lib_t:file { map };
-+
 +########################################
 +#
 +# FLATCAR:
 +#
-+# containerd, its shims and dockerd have no file context yet and run as
-+# initrc_t, while runc is container_engine_exec_t and runs confined as
-+# container_engine_t. The directories the daemons create therefore got
-+# initrc_t's types instead of the container types file_contexts prescribes,
-+# and runc could not use them ("docker run" fails with "runc did not
-+# terminate successfully"):
++# containerd, its shims and dockerd run as dockerd_t (docker module), runc
++# from the shim stays dockerd_t (can_exec on container_engine_exec_t).
 +#
-+# avc:  denied  { search } for comm="runc" name="containerd" dev="tmpfs"
-+#   scontext=system_u:system_r:container_engine_t:s0
-+#   tcontext=system_u:object_r:initrc_runtime_t:s0 tclass=dir
-+# avc:  denied  { mounton } for comm="runc:[2:INIT]"
-+#   scontext=system_u:system_r:container_engine_t:s0
-+#   tcontext=system_u:object_r:var_lib_t:s0 tclass=dir
-+# avc:  denied  { execute } for comm="runc:[2:INIT]"
-+#   scontext=system_u:system_r:container_engine_t:s0
-+#   tcontext=system_u:object_r:var_lib_t:s0 tclass=file
-+#
-+# Confining the daemons themselves belongs to the container-runtime stage.
-+#
-+gen_require(`
-+	type initrc_t;
-+')
-+files_runtime_filetrans(initrc_t, container_runtime_t, dir, "containerd")
-+files_runtime_filetrans(initrc_t, container_runtime_t, dir, "docker")
-+files_var_lib_filetrans(initrc_t, container_var_lib_t, dir, "containerd")
-+files_var_lib_filetrans(initrc_t, container_var_lib_t, dir, "docker")
-+
-+# runc inherits its stdio socket from the shim, the container its fds:
-+#
-+# avc:  denied  { read write } for comm="runc"
-+#   scontext=system_u:system_r:container_engine_t:s0
-+#   tcontext=system_u:system_r:initrc_t:s0 tclass=unix_stream_socket
-+# avc:  denied  { use } for comm="true"
-+#   scontext=system_u:system_r:container_t:s0:c...
-+#   tcontext=system_u:system_r:initrc_t:s0 tclass=fd
-+#
-+init_rw_script_stream_sockets(container_engine_t)
-+init_use_script_fds(container_t)
-+
-+# runc with the systemd cgroup driver creates the container scope over dbus:
-+#
-+# avc:  denied  { send_msg } for msgtype=method_call
-+#   interface=org.freedesktop.systemd1.Manager member=StartTransientUnit
-+#   scontext=system_u:system_r:container_engine_t:s0
-+#   tcontext=system_u:system_r:init_t:s0 tclass=dbus
-+#
-+init_dbus_chat(container_engine_t)
-+
-+# containerd (initrc_t, see above) also creates /etc/cni/net.d and
-+# /opt/containerd/{bin,lib} at runtime; give them the file_contexts types
-+# instead of the parent's. Found as restorecon mismatches:
-+# "Would relabel /etc/cni from etc_t to container_config_t"
-+# "Would relabel /opt/containerd/bin from usr_t to bin_t"
-+# "Would relabel /opt/containerd/lib from usr_t to lib_t"
-+#
-+gen_require(`
-+	type usr_t, bin_t, lib_t;
-+')
-+files_etc_filetrans(initrc_t, container_config_t, dir, "cni")
-+filetrans_pattern(initrc_t, usr_t, bin_t, dir, "bin")
-+filetrans_pattern(initrc_t, usr_t, lib_t, dir, "lib")
-+
-+# Inside their state directories the daemons create image layers and files
-+# that are bind-mounted into containers. Give them the types file_contexts
-+# prescribes (the engine domain's names, plus containerd's snapshots and
-+# sandboxes), otherwise they inherit container_var_lib_t and no container can
-+# run its entrypoint:
++# containerd keeps image layers and sandboxes in
++# /var/lib/containerd/<plugin>/{snapshots,sandboxes}, which file_contexts
++# labels container_ro_file_t, but refpolicy's engine name transitions only
++# cover the podman and docker graph driver names. Without these the
++# directories inherit container_var_lib_t and no container can run its
++# entrypoint. Found in stage 1 as:
 +#
 +# avc:  denied  { entrypoint } for comm="runc:[2:INIT]" path="/bin/true" dev="overlay"
 +#   scontext=system_u:system_r:container_t:s0:c61,c355
 +#   tcontext=system_u:object_r:container_var_lib_t:s0 tclass=file
 +#
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "snapshots")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "sandboxes")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "overlay2")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "init")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "config.env")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "hosts")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "hostname")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "resolv.conf")
-+filetrans_pattern(initrc_t, container_var_lib_t, container_file_t, dir, "volumes")
++filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "snapshots")
++filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "sandboxes")
 +
 +# dockerd with the containerd image store mounts the container rootfs without
-+# a context= mount label, so files keep the layer's container_ro_file_t. On
-+# the unlabelled host the layers were var_lib_t and the rule above
-+# ("allow container_t var_lib_t:file { entrypoint ... }") covered this:
++# a context= mount label, so files keep the layer's container_ro_file_t, and
++# refpolicy lets only privileged containers enter that type:
 +#
 +# avc:  denied  { entrypoint } for comm="runc:[2:INIT]" path="/bin/true" dev="overlay"
 +#   scontext=system_u:system_r:container_t:s0:c488,c772
 +#   tcontext=system_u:object_r:container_ro_file_t:s0 tclass=file
 +#
 +allow container_t container_ro_file_t:file entrypoint;
++
++# The same unlabelled rootfs mount means writes inside the container land on
++# container_ro_file_t (the layer directories and containerd's upper dir for
++# the container), and refpolicy gives containers read access only. moby
++# (daemon/containerd/image_snapshot.go: "TODO: Investigate how we can handle
++# mountLabel") and containerd's CRI do not set a mount label on the rootfs.
++# Without this "docker run busybox sh -c 'echo x > /tmp/f'" fails:
++#
++# avc:  denied  { write } for comm="sh" name="tmp" dev="overlay"
++#   scontext=system_u:system_r:container_t:s0:c271,c739
++#   tcontext=system_u:object_r:container_ro_file_t:s0 tclass=dir
++# avc:  denied  { add_name } for comm="sh" name="f" (same contexts)
++# avc:  denied  { create } for comm="sh" name="f"
++#   scontext=system_u:system_r:container_t:s0:c271,c739
++#   tcontext=system_u:object_r:container_ro_file_t:s0:c271,c739 tclass=file
++# avc:  denied  { write } for comm="sh" path="/tmp/f" (same contexts)
++#
++# Only the container's own rootfs is reachable through its mount namespace,
++# and changes to lower layers are copied up, so the shared layers stay intact.
++#
++manage_dirs_pattern(container_t, container_ro_file_t, container_ro_file_t)
++manage_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
++manage_lnk_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
++manage_fifo_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
++manage_sock_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
++
++# containerd.service creates /run/docker/libcontainerd in ExecStartPre with
++# mkdir, which runs as initrc_t. Give it the type file_contexts prescribes
++# so dockerd_t can use it later. Found as a restorecon mismatch in stage 1:
++# "Would relabel /run/docker from initrc_runtime_t to container_runtime_t"
++#
++gen_require(`
++	type initrc_t;
++')
++files_runtime_filetrans(initrc_t, container_runtime_t, dir, "docker")
++
++# /var/lib/etcd is labelled container_file_t and created by tmpfiles
++# (etcd-wrapper.conf):
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="etcd"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0
++#   tcontext=system_u:object_r:container_file_t:s0 tclass=dir
++#
++optional_policy(`
++	systemd_tmpfilesd_managed(container_file_t)
++')
++
++# The docker CLI runs as unconfined_t and creates ~/.docker, which
++# file_contexts labels container_conf_home_t. Found as restorecon mismatches
++# after "docker build":
++# "Would relabel /home/core/.docker from user_home_t to container_conf_home_t"
++#
++optional_policy(`
++	gen_require(`
++		type unconfined_t;
++	')
++	userdom_user_home_dir_filetrans(unconfined_t, container_conf_home_t, dir, ".docker")
++')
++
++# containerd's opt plugin creates /opt/containerd at startup. /opt is usr_t,
++# and refpolicy hides the denial (files_dontaudit_manage_usr_dirs), so the
++# only trace is in containerd's log:
++# "failed to load plugin" error="mkdir /opt/containerd: permission denied" id=io.containerd.internal.v1.opt
++#
++gen_require(`
++	type usr_t;
++')
++filetrans_pattern(container_engine_system_domain, usr_t, container_var_lib_t, dir, "containerd")
+diff --git a/policy/modules/services/docker.te b/policy/modules/services/docker.te
+index f40713d..de4f21b 100644
+--- a/policy/modules/services/docker.te
++++ b/policy/modules/services/docker.te
+@@ -174,3 +174,48 @@ userdom_search_user_runtime(dockerc_user_t)
+ xdg_search_data_dirs(dockerc_user_t)
+ 
+ container_stream_connect_user_containers(dockerc_user_t)
++
++########################################
++#
++# FLATCAR:
++#
++# dockerd reads /proc/pressure (PSI) for container stats:
++#
++# avc:  denied  { getattr } for comm="dockerd" path="/proc/pressure"
++#   scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:proc_psi_t:s0 tclass=dir
++# (permissive also logs search, and read, open, getattr on the files)
++#
++kernel_read_psi(dockerd_t)
++
++# Bind mounts with :z and :Z relabel the host directory to container_file_t.
++# The common case is a directory in a user's home ("-v $PWD:/src:z"):
++#
++# avc:  denied  { search } for comm="dockerd" name="home"
++#   scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:home_root_t:s0 tclass=dir
++# avc:  denied  { search } for comm="dockerd" name="core"
++#   scontext=system_u:system_r:dockerd_t:s0 tcontext=unconfined_u:object_r:user_home_dir_t:s0 tclass=dir
++# avc:  denied  { read open } for comm="dockerd" path="/home/core/vz"
++#   scontext=system_u:system_r:dockerd_t:s0 tcontext=unconfined_u:object_r:user_home_t:s0 tclass=dir
++# avc:  denied  { relabelfrom } for comm="dockerd" name="vz"
++#   scontext=system_u:system_r:dockerd_t:s0 tcontext=unconfined_u:object_r:user_home_t:s0 tclass=dir
++#
++# Only relabelfrom: relabelling to user_home_t is what the dontaudit below is for.
++# Directories outside home directories still need a container_file_t label
++# from the administrator first.
++#
++gen_require(`
++	type user_home_t;
++')
++userdom_search_user_home_dirs(dockerd_t)
++userdom_list_user_home_content(dockerd_t)
++allow dockerd_t user_home_t:{ dir file lnk_file } relabelfrom;
++
++# BuildKit copies the build context into a snapshot and tries to keep each
++# file's security.selinux xattr, which the CLI sends along from the user's
++# home. The copy keeps the snapshot's container_ro_file_t when this fails,
++# which is the right label, and the build succeeds; silence the attempt:
++#
++# avc:  denied  { relabelto } for comm="dockerd" name="Dockerfile"
++#   scontext=system_u:system_r:dockerd_t:s0 tcontext=unconfined_u:object_r:user_home_t:s0 tclass=file
++#
++dontaudit dockerd_t user_home_t:{ dir file lnk_file } relabelto;
 diff --git a/policy/modules/services/ssh.te b/policy/modules/services/ssh.te
 index 1f6f8d9..5bea048 100644
 --- a/policy/modules/services/ssh.te
@@ -865,10 +774,10 @@ index 99e22c4..a641ab3 100644
  
  kernel_dontaudit_getattr_proc(systemd_machine_id_setup_t)
 diff --git a/policy/modules/system/udev.te b/policy/modules/system/udev.te
-index e99a72a..6bca5e4 100644
+index e99a72a..0320e13 100644
 --- a/policy/modules/system/udev.te
 +++ b/policy/modules/system/udev.te
-@@ -52,6 +52,24 @@ allow udev_t self:unix_stream_socket { accept listen };
+@@ -52,6 +52,29 @@ allow udev_t self:unix_stream_socket { accept listen };
  allow udev_t self:unix_dgram_socket sendto;
  allow udev_t self:unix_stream_socket connectto;
  allow udev_t self:netlink_kobject_uevent_socket create_socket_perms;
@@ -885,6 +794,11 @@ index e99a72a..6bca5e4 100644
 +#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:system_r:kernel_t:s0
 +#   tclass=netlink_kobject_uevent_socket
 +# avc:  denied  { getattr } for comm="systemd-udevd" (same, permissive boot)
++#
++# Still hit after the container-runtime stage (auditallow, udevd restarted):
++# avc:  granted  { read write } for comm="systemd-udevd" path="socket:[5904]"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:system_r:kernel_t:s0
++#   tclass=netlink_kobject_uevent_socket
 +#
 +gen_require(`
 +	type kernel_t;
