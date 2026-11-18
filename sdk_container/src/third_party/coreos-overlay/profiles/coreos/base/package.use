@@ -44,8 +44,10 @@ dev-libs/glib -mime
 # keep grub build simple
 sys-boot/grub -branding -multislot -themes -fonts -device-mapper
 
-# disable "high performance ssh" patch, turn on kerberos
-net-misc/openssh -hpn kerberos
+# disable "high performance ssh" patch, turn on kerberos, and selinux so
+# sessions start in the SELinux user's domain instead of staying in sshd_t,
+# which may not run a shell once /usr is labelled
+net-misc/openssh -hpn kerberos selinux
 
 # xz and lzo are required to run grub tests, zstd is the default for sysexts
 sys-fs/squashfs-tools xz lz4 lzma lzo zstd
@@ -173,6 +175,8 @@ sys-apps/gawk -mpfr
 # We never had passwdqc stuff in old pam sys configs, so disable it
 # for now. Maybe this is something to enable later.
 sys-auth/pambase securetty -passwdqc sssd
+# Add pam_selinux to the login stacks (needs sys-libs/pam[selinux])
+sys-auth/pambase selinux
 
 # We run the server in a container.
 dev-db/etcd -server

@@ -17,7 +17,9 @@ net-misc/ntp            caps
 sys-apps/smartmontools	-daemon -update-drivedb -systemd
 sys-block/parted        device-mapper
 sys-fs/lvm2		-readline thin lvm
-sys-libs/pam		audit
+# selinux: pam_selinux starts console logins in the SELinux user's domain;
+# without it login stays in local_login_t, which may not run a shell
+sys-libs/pam		audit selinux
 
 # enable journal gateway, bootctl and container features
 sys-apps/systemd audit elfutils gnuefi remote importd
