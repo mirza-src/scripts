@@ -86,10 +86,28 @@ cros_post_src_install_flatcar_stuff() {
     if use pam; then
         # Clobber systemd-user config file installed by the ebuild
         # with our own.
-        newpamd - "systemd-user" <<'EOF'
+        if use selinux; then
+            # Start the user manager in the user's SELinux context, as
+            # Gentoo's systemd-user-selinux.pam does. Without it systemd
+            # --user stays init_t, and its systemd-tmpfiles --user lands in
+            # systemd_tmpfiles_t, which may not touch the user's /run/user
+            # (user@.service ends up degraded):
+            #
+            # avc:  denied  { search } for comm="systemd-tmpfile" name="/" dev="tmpfs"
+            #   scontext=system_u:system_r:systemd_tmpfiles_t:s0
+            #   tcontext=unconfined_u:object_r:user_runtime_t:s0 tclass=dir
+            newpamd - "systemd-user" <<'EOF'
+account include system-auth
+session required pam_selinux.so close
+session required pam_selinux.so nottys open
+session include system-login
+EOF
+        else
+            newpamd - "systemd-user" <<'EOF'
 account include system-auth
 session include system-login
 EOF
+        fi
         newpamd - "systemd-run0" <<'EOF'
 account include system-auth
 session include system-login
