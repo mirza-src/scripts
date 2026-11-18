@@ -242,6 +242,18 @@ fi
 # Make squashfs generation more reproducible.
 export SOURCE_DATE_EPOCH=$(stat -c '%Y' "${BUILD_DIR}/fs-root/usr/lib/os-release")
 
+# Keep the base image's file contexts for labelling the sysext below. Bases
+# built before the policy was compiled early in build_image have none.
+selinux_contexts_dir=""
+if [[ -f "${BUILD_DIR}/fs-root/etc/selinux/config" ]]; then
+  selinux_type=$(sed -n 's/^SELINUXTYPE=//p' "${BUILD_DIR}/fs-root/etc/selinux/config")
+  if [[ -f "${BUILD_DIR}/fs-root/etc/selinux/${selinux_type}/contexts/files/file_contexts" ]]; then
+    selinux_contexts_dir="${BUILD_DIR}/selinux-file-contexts"
+    rm -rf "${selinux_contexts_dir}"
+    cp -a "${BUILD_DIR}/fs-root/etc/selinux/${selinux_type}/contexts/files" "${selinux_contexts_dir}"
+  fi
+fi
+
 # Unmount in order to get rid of the overlay
 umount "${BUILD_DIR}/${FLAGS_install_root_basename}"
 umount "${BUILD_DIR}/fs-root"
@@ -304,6 +316,18 @@ EOF
 
 info "Removing opaque directory markers to always merge all contents"
 find "${BUILD_DIR}/${FLAGS_install_root_basename}" -xdev -type d -exec sh -c 'if [ "$(attr -R -q -g overlay.opaque {} 2>/dev/null)" = y ]; then attr -R -r overlay.opaque {}; fi' \;
+
+if [[ -n "${selinux_contexts_dir}" ]]; then
+  # The merged /usr shows each directory with the label of the topmost layer
+  # that has it, so one unlabelled sysext turns /usr/lib, /usr/bin, ... into
+  # unlabeled_t for the whole system.
+  info "Labelling sysext with the base image's SELinux file contexts"
+  install_root_real=$(realpath "${BUILD_DIR}/${FLAGS_install_root_basename}")
+  setfiles -r "${install_root_real}" "${selinux_contexts_dir}/file_contexts" "${install_root_real}/usr"
+  rm -rf "${selinux_contexts_dir}"
+else
+  warn "Base squashfs has no SELinux file contexts, sysext stays unlabelled"
+fi
 
 info "Checking for invalid file ownership"
 invalid_files=$(find "${BUILD_DIR}/${FLAGS_install_root_basename}" -user sdk -or -group sdk)

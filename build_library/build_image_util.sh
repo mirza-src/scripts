@@ -518,6 +518,36 @@ start_image() {
     --board="${BOARD}"
 }
 
+# Compile the SELinux policy into ${root_fs_dir}/etc/selinux. The prod image
+# needs it before finish_image, because the base sysexts are labelled with its
+# file_contexts, so compiling twice is avoided.
+build_selinux_policy() {
+  local root_fs_dir="$1"
+  if ! pkg_use_enabled coreos-base/coreos selinux; then
+    return 0
+  fi
+  if [[ -e "${root_fs_dir}/etc/selinux/mcs/contexts/files/file_contexts" ]]; then
+    return 0
+  fi
+  sudo semodule -n -s mcs -p "${root_fs_dir}" -i "${root_fs_dir}"/usr/share/selinux/mcs/*.pp
+}
+
+# Fail if any inode under the given directory lacks an SELinux label. /usr is
+# read-only and verity-protected, so a missing label there cannot be fixed at
+# runtime and shows up as unlabeled_t, which confined domains may not use.
+assert_selinux_labelled() {
+  local dir="$1"
+  local missing
+  missing=$(sudo find "${dir}" -xdev -print0 \
+    | sudo xargs -0 getfattr -h --absolute-names -n security.selinux 2>&1 >/dev/null \
+    | grep -F ': security.selinux: No such attribute' || true)
+  if [[ -n "${missing}" ]]; then
+    error "Files without an SELinux label under ${dir} ($(wc -l <<<"${missing}") total):"
+    error "$(head -n 50 <<<"${missing}")"
+    die "Label them with setfiles after they are created (see finish_image) or exclude them from the image."
+  fi
+}
+
 finish_image() {
   local image_name="$1"
   local disk_layout="$2"
@@ -634,10 +664,7 @@ EOF
         "${BUILD_DIR}/${image_kconfig}"
   fi
 
-  # Build the selinux policy
-  if pkg_use_enabled coreos-base/coreos selinux; then
-      sudo semodule -n -s mcs -p "${root_fs_dir}" -i "${root_fs_dir}"/usr/share/selinux/mcs/*.pp
-  fi
+  build_selinux_policy "${root_fs_dir}"
 
   # Run tmpfiles once to make sure that /etc has everything in place before
   # we freeze it in /usr/share/flatcar/etc as lowerdir in the overlayfs.
@@ -674,11 +701,11 @@ EOF
     # setfiles from version 3.11 requires the passed path to have no symlinks
     local real_root_fs_dir
     real_root_fs_dir=$(realpath "${root_fs_dir}")
-    # TODO: Breaks the system:
-    # sudo setfiles -Dv -r "${real_root_fs_dir}" "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"
-    # sudo setfiles -Dv -r "${real_root_fs_dir}" "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"/usr
-    # For now we only try it with /etc
-    sudo setfiles -Dv -r "${real_root_fs_dir}" "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"/etc
+    # setfiles does not cross mount points, and /usr is its own partition. No -D:
+    # directory digests are copied into the /etc lower layer and make later
+    # setfiles/restorecon -D runs skip directories whose upper layer changed.
+    sudo setfiles -v -r "${real_root_fs_dir}" "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"
+    sudo setfiles -v -r "${real_root_fs_dir}" "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"/usr
   fi
 
   # Temporary hack: set group ownership of /etc/{g,}shadow to the
@@ -719,6 +746,13 @@ EOF
   sudo cp -a "${root_fs_dir}/etc" "${root_fs_dir}/usr/lib/confexts/00-flatcar-default/etc"
   sudo mkdir -p "${root_fs_dir}/usr/lib/confexts/00-flatcar-default/etc/extension-release.d/"
   echo ID=_any | sudo tee "${root_fs_dir}/usr/lib/confexts/00-flatcar-default/etc/extension-release.d/extension-release.00-flatcar-default" > /dev/null
+  if pkg_use_enabled coreos-base/coreos selinux; then
+    # Created after the full-tree setfiles run above. Inside the confext it
+    # becomes /etc/extension-release.d, so label it relative to the confext root.
+    sudo setfiles -r "${real_root_fs_dir}/usr/lib/confexts/00-flatcar-default" \
+      "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts \
+      "${real_root_fs_dir}/usr/lib/confexts/00-flatcar-default/etc/extension-release.d"
+  fi
   sudo systemd-repart \
     --private-key="${SYSEXT_SIGNING_KEY_DIR}/sysexts.key" \
     --certificate="${SYSEXT_SIGNING_KEY_DIR}/sysexts.crt" \
@@ -726,6 +760,11 @@ EOF
     --copy-source="${root_fs_dir}/usr/lib/confexts/00-flatcar-default" \
     "${root_fs_dir}/usr/lib/confexts/00-flatcar-default.raw"
   sudo rm -rf "${root_fs_dir}/usr/lib/confexts/00-flatcar-default"
+  if pkg_use_enabled coreos-base/coreos selinux; then
+    sudo setfiles -r "${real_root_fs_dir}" "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts \
+      "${real_root_fs_dir}/usr/lib/confexts"
+    assert_selinux_labelled "${real_root_fs_dir}/usr"
+  fi
 
   # Remove the rootfs state as it should be recreated through tmpfiles
   # (and for /etc we use a confext) and may not be present on updating machines.
