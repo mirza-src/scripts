@@ -140,7 +140,7 @@ Consequences that matter for labeling:
 
 - Kernel: `CONFIG_SECURITY_SELINUX=y`, in `CONFIG_LSM`.
 - Policy: Gentoo refpolicy, type `mcs`, modules base, container, dbus,
-  policykit, sssd, unconfined (stage 2 adds docker). Flatcar's changes are one patch:
+  policykit, sssd, unconfined (stage 2 adds docker, stage 3 kubernetes). Flatcar's changes are one patch:
   `coreos/user-patches/sec-policy/flatcar-selinux-patches/0001-Flatcar-modifications.patch`.
 - Default mode: permissive.
 - `/usr` is unlabeled. So no domain transition ever happens and **every host
@@ -152,7 +152,11 @@ Consequences that matter for labeling:
 - Ignition is built with `distro.selinuxRelabel=false`
   (`sys-apps/ignition/*.ebuild`).
 - The policy module store is moved from `/var/lib/selinux` to
-  `/usr/lib/selinux/policy` (`coreos/config/env/sys-apps/policycoreutils`).
+  `/usr/lib/selinux/policy` (`coreos/config/env/sys-apps/policycoreutils`),
+  with `/var/lib/selinux` a symlink to it, so `semodule -i` on a node
+  fails. Stage 3 keeps the vendor store in `/usr` (modules at priority 100)
+  and makes `/var/lib/selinux` a writable store kept in step with it
+  (ADR 0003).
 - `/usr/sbin/selinuxenabled` is removed from the image because it confused
   Ansible (`profiles/coreos/targets/generic/make.defaults`).
 - Full labeling was tried and left commented out in `finish_image`:
@@ -416,3 +420,62 @@ refpolicy gaps found (details in ADR 0001):
 Build note: a binpkg is masked whenever its user patch changes, even only
 the header, so `sys-apps/systemd` had to be rebuilt after patch 0009's
 author line changed.
+
+### Stage 3 done: Kubernetes the Flatcar way (2026-11-18, image a20)
+
+Enforcing, amd64 QEMU: the sysext-bakery `kubernetes` extension via
+Ignition, `kubeadm init`, Cilium. First boot, reboot, and a boot after a
+simulated vendor policy change. Data: `.scratch/selinux-stage5/F4-b{1,2,3}`.
+
+- Node Ready, all 12 pods Running, no restarts beyond the reboot.
+  Workload pods run as `container_t` with distinct MCS pairs; pod-to-pod,
+  service DNS, hostPath and emptyDir writes, `exec` and `logs` pass.
+  Privileged pods (cilium, kube-proxy) run as `spc_t`, kubelet as
+  `kubelet_t`, kubeadm as `kubeadm_t`.
+- 0 denials with container, kube or policy store types. `restorecon -n`
+  clean on the Kubernetes paths and `/`, except `/var/lib/containerd`:
+  containerd's CRI now gives writable snapshots and sandbox files the pod's
+  `container_file_t` label with MCS, where `file_contexts` says
+  `container_ro_file_t`. Open: mark those paths `<<none>>` or accept it.
+- etcd crash-looped after every reboot: its files carried the categories
+  of its old pod (an MCS constraint, no AVC). `/var/lib/etcd` is now
+  `container_etcd_file_t` with a `range_transition` to `s0`. Other
+  hostPath data that must outlive a pod needs a fixed
+  `seLinuxOptions.level`.
+- Extensions built outside this repository must be labelled at build time
+  (ADR 0004). The unmodified bakery image made SSH unreachable; the tests
+  use a copy labelled with `label-sysext.sh`.
+- Extensions merged after switch-root: start jobs for their units were
+  dropped from the boot transaction (requeue drop-in), and an extension
+  with `tmpfiles.d` deadlocked `systemd-tmpfiles-setup-again.service`
+  for about 300 seconds in any SELinux mode (ordering fixed).
+- Writable store: a local module survives a reboot; with the vendor
+  checksum changed, the initrd drops the stale build and the store
+  service rebuilds with the local module. A real A/B update is untested.
+- The documented `kubeadm.service` can hit the 90 s start timeout on slow
+  image pulls (not SELinux); the tests raise `TimeoutStartSec`.
+
+### Stage 4 done: no denials (2026-11-19, image a24)
+
+0 AVCs and 0 `SELINUX_ERR` in the serial log and the whole journal,
+including logout and shutdown, on a plain boot with SSH and console
+logins and on the stage 3 cluster. Data: `.scratch/selinux-stage6/`
+(`a23-*` for reboots, `a24-*`, check script `final.sh`). Stage 3 left
+about 200 per boot, all in host domains.
+
+- Labelling, not policy, for the `unlabeled_t` denials: the OEM partition
+  was never labelled (`setfiles` stops at mount points); now labelled in
+  `finish_image` and `install_oem_sysext`. Nodes installed earlier keep
+  an unlabelled `/oem`.
+- `/run` paths created before the policy loads or by `initrc_t` helpers
+  (motdgen, issuegen) get file contexts and named type transitions.
+- The `systemd-user` PAM file lacked `pam_selinux`, so the user manager
+  stayed `init_t` and `user@.service` came up degraded.
+- Hidden denials were behind kubelet's "Could not get process start
+  time" (`kernel_getattr_proc`) and pam_systemd's failed CreateSession
+  over varlink (pidfs getattr).
+- dontaudit only where the operation is an optional probe: memory pressure
+  watches on unlabelled cgroup files, capability probes in
+  `systemd-nsresourced` and `systemd-hwdb`.
+- Kubernetes installed outside `/usr` (image-builder's `/opt/bin`) needs
+  its own file contexts or a relabel; Flatcar does not ship those.
