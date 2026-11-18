@@ -12,20 +12,24 @@ Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
  policy/modules/kernel/corenetwork.if.in |  26 +++
  policy/modules/kernel/corenetwork.te.in |  12 +-
  policy/modules/kernel/files.fc          |   9 +
- policy/modules/kernel/files.if          |  45 +++++
+ policy/modules/kernel/files.if          |  45 ++++
  policy/modules/kernel/filesystem.te     |  10 +
- policy/modules/services/container.fc    |  13 ++
- policy/modules/services/container.te    | 253 +++++++++++++++++++++++-
- policy/modules/services/docker.te       |  45 +++++
+ policy/modules/services/container.fc    |  15 +-
+ policy/modules/services/container.if    |   1 +
+ policy/modules/services/container.te    | 290 +++++++++++++++++++++++-
+ policy/modules/services/docker.te       |  56 +++++
+ policy/modules/services/kubernetes.te   | 101 ++++++++-
  policy/modules/services/ssh.te          |  13 +-
- policy/modules/system/init.te           |  22 +++
- policy/modules/system/libraries.te      |  11 ++
+ policy/modules/system/init.te           |  22 ++
+ policy/modules/system/iptables.te       |   6 +
+ policy/modules/system/libraries.te      |  11 +
  policy/modules/system/locallogin.te     |   9 +-
  policy/modules/system/lvm.te            |  31 +++
+ policy/modules/system/selinuxutil.te    |  29 +++
  policy/modules/system/systemd.te        |  18 ++
- policy/modules/system/udev.te           |  23 +++
+ policy/modules/system/udev.te           |  23 ++
  policy/modules/system/unconfined.if     |  18 ++
- 19 files changed, 597 insertions(+), 5 deletions(-)
+ 23 files changed, 782 insertions(+), 7 deletions(-)
 
 diff --git a/config/file_contexts.subs_dist b/config/file_contexts.subs_dist
 index ecce48a..681e897 100644
@@ -263,7 +267,7 @@ index 8eec541..64ac348 100644
  genfscon dazukofs / gen_context(system_u:object_r:nfs_t,s0)
  genfscon coda / gen_context(system_u:object_r:nfs_t,s0)
 diff --git a/policy/modules/services/container.fc b/policy/modules/services/container.fc
-index 010387a..7517260 100644
+index 010387a..b413813 100644
 --- a/policy/modules/services/container.fc
 +++ b/policy/modules/services/container.fc
 @@ -42,6 +42,19 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
@@ -286,8 +290,26 @@ index 010387a..7517260 100644
  
  /run/containers(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
  /run/crun(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
+@@ -117,7 +130,7 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
+ /var/lib/kubevirt-node-labeller(/.*)?		gen_context(system_u:object_r:container_var_lib_t,s0)
+ 
+ /var/lib/calico(/.*)?		gen_context(system_u:object_r:container_file_t,s0)
+-/var/lib/etcd(/.*)?             gen_context(system_u:object_r:container_file_t,s0)
++/var/lib/etcd(/.*)?             gen_context(system_u:object_r:container_etcd_file_t,s0)
+ /var/lib/kube-proxy(/.*)?		gen_context(system_u:object_r:container_file_t,s0)
+ 
+ /var/lib/rook(/.*)?		gen_context(system_u:object_r:container_file_t,s0)
+diff --git a/policy/modules/services/container.if b/policy/modules/services/container.if
+index 52a211b..525a3e7 100644
+--- a/policy/modules/services/container.if
++++ b/policy/modules/services/container.if
+@@ -3137,3 +3137,4 @@ interface(`container_admin',`
+ 		podman_admin($1, $2)
+ 	')
+ ')
++
 diff --git a/policy/modules/services/container.te b/policy/modules/services/container.te
-index 8464148..6952f66 100644
+index 8464148..76f9c8d 100644
 --- a/policy/modules/services/container.te
 +++ b/policy/modules/services/container.te
 @@ -84,6 +84,52 @@ gen_tunable(container_use_dri, false)
@@ -352,7 +374,39 @@ index 8464148..6952f66 100644
  
  ## <desc>
  ##	<p>
-@@ -1017,7 +1063,20 @@ filetrans_pattern(container_engine_system_domain, container_var_lib_t, container
+@@ -300,6 +346,31 @@ optional_policy(`
+ 	kubernetes_mountpoint(container_file_t)
+ ')
+ 
++# Flatcar: etcd data in /var/lib/etcd, a hostPath of the kubeadm etcd static pod. Every new pod
++# sandbox, so every reboot, gets new MCS categories, and files etcd created with the previous ones
++# became inaccessible; etcd then fails with "open /var/lib/etcd/member/.touch: permission denied"
++# (an MCS constraint, not logged as an AVC). Like miscfiles_rangetrans_all_public_content(),
++# files that containers create here stay at s0; any container with this hostPath can already
++# use the s0 directory itself.
++type container_etcd_file_t;
++files_type(container_etcd_file_t)
++container_mountpoint(container_etcd_file_t)
++optional_policy(`
++	kubernetes_mountpoint(container_etcd_file_t)
++')
++manage_dirs_pattern(container_domain, container_etcd_file_t, container_etcd_file_t)
++manage_files_pattern(container_domain, container_etcd_file_t, container_etcd_file_t)
++manage_lnk_files_pattern(container_domain, container_etcd_file_t, container_etcd_file_t)
++# etcd maps its bbolt database.
++# avc:  denied  { map } for comm="etcd" path="/var/lib/etcd/member/snap/db" scontext=system_u:system_r:container_t:s0:c541,c963 tcontext=system_u:object_r:container_etcd_file_t:s0 tclass=file
++allow container_domain container_etcd_file_t:file map;
++ifdef(`enable_mcs',`
++	range_transition container_domain container_etcd_file_t:dir_file_class_set s0;
++')
++ifdef(`enable_mls',`
++	range_transition container_domain container_etcd_file_t:dir_file_class_set s0;
++')
++
+ type container_ro_file_t;
+ files_mountpoint(container_ro_file_t)
+ container_mountpoint(container_ro_file_t)
+@@ -1017,7 +1088,20 @@ filetrans_pattern(container_engine_system_domain, container_var_lib_t, container
  filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "overlay2")
  filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "overlay2-images")
  filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "overlay2-layers")
@@ -374,7 +428,7 @@ index 8464148..6952f66 100644
  
  allow container_engine_system_domain container_runtime_t:dir { manage_dir_perms relabel_dir_perms watch };
  allow container_engine_system_domain container_runtime_t:file { mmap_manage_file_perms relabel_file_perms watch };
-@@ -1431,3 +1490,193 @@ optional_policy(`
+@@ -1431,3 +1515,205 @@ optional_policy(`
         unconfined_domain_noaudit(spc_user_t)
         domain_ptrace_all_domains(spc_user_t)
  ')
@@ -545,6 +599,18 @@ index 8464148..6952f66 100644
 +#
 +optional_policy(`
 +	systemd_tmpfilesd_managed(container_file_t)
++	systemd_tmpfilesd_managed(container_etcd_file_t)
++')
++
++# The containerd sysext creates /opt/cni/bin, where the CRI plugin and CNI installers expect the
++# plugins, with tmpfiles.d so that it is labelled container_plugin_t (mkdir by a unit leaves usr_t).
++# avc:  denied  { add_name } for comm="systemd-tmpfile" name="cni" scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:usr_t:s0 tclass=dir
++optional_policy(`
++	gen_require(`
++		type systemd_tmpfiles_t;
++	')
++	files_rw_usr_dirs(systemd_tmpfiles_t)
++	systemd_tmpfilesd_managed(container_plugin_t)
 +')
 +
 +# The docker CLI runs as unconfined_t and creates ~/.docker, which
@@ -569,10 +635,24 @@ index 8464148..6952f66 100644
 +')
 +filetrans_pattern(container_engine_system_domain, usr_t, container_var_lib_t, dir, "containerd")
 diff --git a/policy/modules/services/docker.te b/policy/modules/services/docker.te
-index f40713d..de4f21b 100644
+index f40713d..a1bba0d 100644
 --- a/policy/modules/services/docker.te
 +++ b/policy/modules/services/docker.te
-@@ -174,3 +174,48 @@ userdom_search_user_runtime(dockerc_user_t)
+@@ -9,6 +9,13 @@ container_engine_domain_template(dockerd)
+ container_system_engine(dockerd_t)
+ optional_policy(`
+ 	kubernetes_container_engine(dockerd_t)
++	# Flatcar: the CRI plugin of containerd relabels the projected and secret volumes of kubelet
++	# (tmpfs) to the MCS label of the pod, as crio_t does.
++	# avc:  denied  { relabelfrom } for comm="containerd" scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:kubernetes_tmpfs_t:s0 tclass=dir
++	kubernetes_list_tmpfs(dockerd_t)
++	kubernetes_relabelfrom_tmpfs_dirs(dockerd_t)
++	kubernetes_relabelfrom_tmpfs_files(dockerd_t)
++	kubernetes_relabelfrom_tmpfs_symlinks(dockerd_t)
+ ')
+ type dockerd_exec_t;
+ container_engine_executable_file(dockerd_exec_t)
+@@ -174,3 +181,52 @@ userdom_search_user_runtime(dockerc_user_t)
  xdg_search_data_dirs(dockerc_user_t)
  
  container_stream_connect_user_containers(dockerc_user_t)
@@ -621,6 +701,140 @@ index f40713d..de4f21b 100644
 +#   scontext=system_u:system_r:dockerd_t:s0 tcontext=unconfined_u:object_r:user_home_t:s0 tclass=file
 +#
 +dontaudit dockerd_t user_home_t:{ dir file lnk_file } relabelto;
++
++# Flatcar: containerd (dockerd_t) reads the overcommit setting while creating CRI pods.
++# avc:  denied  { read } for comm="containerd" name="overcommit_memory" scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:sysctl_vm_overcommit_t:s0 tclass=file
++kernel_read_vm_overcommit_sysctl(dockerd_t)
+diff --git a/policy/modules/services/kubernetes.te b/policy/modules/services/kubernetes.te
+index a60a11c..edd1d64 100644
+--- a/policy/modules/services/kubernetes.te
++++ b/policy/modules/services/kubernetes.te
+@@ -32,6 +32,11 @@ role kubernetes_roles types kubelet_t;
+ type kubeadm_t;
+ type kubeadm_exec_t;
+ application_domain(kubeadm_t, kubeadm_exec_t)
++# Flatcar: the documented kubeadm setup runs "kubeadm init" from a systemd unit
++# (kubeadm.service). Without a transition it runs as init_t, which creates
++# /var/lib/kubelet as var_lib_t and /etc/kubernetes as etc_t, and kubelet_t then fails:
++# avc:  denied  { read } for comm="kubelet" name="config.yaml" scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:var_lib_t:s0 tclass=file
++init_system_domain(kubeadm_t, kubeadm_exec_t)
+ role kubernetes_roles types kubeadm_t;
+ 
+ type kubectl_t, kubectl_domain;
+@@ -129,7 +134,12 @@ container_search_logs(kubernetes_container_engine_domain)
+ container_watch_log_dirs(kubernetes_container_engine_domain)
+ 
+ container_var_lib_filetrans_file(kubernetes_container_engine_domain, dir, "calico")
+-container_var_lib_filetrans_file(kubernetes_container_engine_domain, dir, "etcd")
++# hostPath DirectoryOrCreate of the kubeadm etcd static pod (see container_etcd_file_t in container.te).
++gen_require(`
++	type container_etcd_file_t;
++')
++files_var_lib_filetrans(kubernetes_container_engine_domain, container_etcd_file_t, dir, "etcd")
++manage_dirs_pattern(kubernetes_container_engine_domain, container_etcd_file_t, container_etcd_file_t)
+ 
+ # for cilium
+ container_stream_connect_spc(kubernetes_container_engine_domain)
+@@ -568,6 +578,11 @@ container_manage_var_lib_files(kubeadm_t)
+ container_manage_var_lib_lnk_files(kubeadm_t)
+ container_manage_var_lib_sock_files(kubeadm_t)
+ container_var_lib_filetrans_file(kubeadm_t, dir)
++# kubeadm init creates the etcd data directory (see container_etcd_file_t).
++# etcd after a reboot, before: "open /var/lib/etcd/member/.touch: permission denied" (MCS)
++files_var_lib_filetrans(kubeadm_t, container_etcd_file_t, dir, "etcd")
++manage_dirs_pattern(kubeadm_t, container_etcd_file_t, container_etcd_file_t)
++manage_files_pattern(kubeadm_t, container_etcd_file_t, container_etcd_file_t)
+ 
+ container_manage_dirs(kubeadm_t)
+ container_manage_files(kubeadm_t)
+@@ -656,3 +671,87 @@ corecmd_list_bin(kubectl_t)
+ # in the config directory
+ kubernetes_read_config(kubectl_t)
+ kubernetes_manage_config_files(kubectl_t)
++
++########################################
++#
++# Flatcar: kubeadm init run from kubeadm.service (see init_system_domain above)
++#
++
++# Preflight looks up mount and losetup in PATH (access X_OK); reset runs umount.
++# avc:  denied  { execute } for comm="kubeadm" name="mount" scontext=system_u:system_r:kubeadm_t:s0 tcontext=system_u:object_r:mount_exec_t:s0 tclass=file
++# avc:  denied  { execute } for comm="kubeadm" name="losetup" scontext=system_u:system_r:kubeadm_t:s0 tcontext=system_u:object_r:fsadm_exec_t:s0 tclass=file
++mount_domtrans(kubeadm_t)
++fstools_domtrans(kubeadm_t)
++
++# Go probes for MPTCP (IPPROTO_MPTCP 262) and falls back to TCP.
++# avc:  denied  { module_request } for comm="kubeadm" kmod="net-pf-2-proto-262" scontext=system_u:system_r:kubeadm_t:s0 tcontext=system_u:system_r:kernel_t:s0 tclass=system
++kernel_dontaudit_request_load_module(kubeadm_t)
++
++# systemctl, run by kubeadm to start kubelet, reads the machine ID.
++# avc:  denied  { read } for comm="systemctl" name="machine-id" scontext=system_u:system_r:kubeadm_t:s0 tcontext=system_u:object_r:etc_runtime_t:s0 tclass=file
++files_read_etc_runtime_files(kubeadm_t)
++
++# kubeadm creates /etc/kubernetes (certificates, kubeconfigs, static pod manifests).
++# avc:  denied  { write } for comm="kubeadm" name="etc" scontext=system_u:system_r:kubeadm_t:s0 tcontext=system_u:object_r:etc_t:s0 tclass=dir
++files_etc_filetrans(kubeadm_t, kubernetes_config_t, dir, "kubernetes")
++
++# Static pods mount the host CA bundles read-only (/etc/ssl/certs, /usr/share/ca-certificates);
++# runc remounts the bind mount read-only, a mounton check on the now cert_t mount point.
++# avc:  denied  { mounton } for comm="runc:[2:INIT]" path=".../rootfs/etc/ssl/certs" scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:cert_t:s0 tclass=dir
++miscfiles_mounton_generic_cert_dirs(kubernetes_container_engine_domain)
++
++# kube-proxy and Cilium bind-mount the host's /run/xtables.lock (iptables_runtime_t) into their pods.
++# avc:  denied  { mounton } for comm="runc:[2:INIT]" path=".../rootfs/run/xtables.lock" scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:iptables_runtime_t:s0 tclass=file
++optional_policy(`
++	iptables_mounton_runtime_files(kubernetes_container_engine_domain)
++')
++
++# The kubernetes sysext ships /usr/libexec/kubernetes/kubelet-plugins/volume/exec as a
++# symlink to a writable directory in /var.
++# avc:  denied  { read } for comm="kubelet" name="exec" scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:kubernetes_plugin_t:s0 tclass=lnk_file
++read_lnk_files_pattern(kubelet_t, kubernetes_plugin_t, kubernetes_plugin_t)
++
++# kubelet watches its serving certificate in /var/lib/kubelet/pki for rotation. No container
++# interface covers watching container_var_lib_t files.
++# avc:  denied  { watch } for comm="kubelet" path="/var/lib/kubelet/pki/kubelet.crt" scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:container_var_lib_t:s0 tclass=file
++container_watch_dirs(kubelet_t)
++gen_require(`
++	type container_var_lib_t;
++')
++allow kubelet_t container_var_lib_t:file watch;
++
++# The FlexVolume plugin directory the sysext links to is created by kubelet.service's
++# ExecStartPre (mkdir -p /var/kubernetes/...), so it is var_t.
++# avc:  denied  { read } for comm="kubelet" name="exec" scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:var_t:s0 tclass=dir
++# avc:  denied  { watch } for comm="kubelet" name="exec" scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:var_t:s0 tclass=dir
++files_list_var(kubelet_t)
++files_watch_var_dirs(kubelet_t)
++
++# systemctl, run by kubeadm, looks at the processes of init scripts.
++# avc:  denied  { search } for comm="systemctl" name="4727" scontext=system_u:system_r:kubeadm_t:s0 tcontext=system_u:system_r:initrc_t:s0 tclass=dir
++init_dontaudit_read_script_state(kubeadm_t)
++
++# kube-proxy mounts the host /lib/modules read-only (bind, then read-only remount).
++# avc:  denied  { mounton } for comm="runc:[2:INIT]" scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:modules_object_t:s0 tclass=dir
++files_mounton_kernel_modules_dirs(kubernetes_container_engine_domain)
++
++# kubeadm creates /var/lib/kubelet when it runs before kubelet did; the generic rule above
++# would make it container_file_t instead of container_var_lib_t (restorecon -n):
++# Would relabel /var/lib/kubelet from system_u:object_r:container_file_t:s0 to system_u:object_r:container_var_lib_t:s0
++container_var_lib_filetrans(kubeadm_t, dir, "kubelet")
++
++# The documented kubeadm.service creates ~core/.kube with "mkdir" (bin_t, so initrc_t).
++# Would relabel /home/core/.kube from system_u:object_r:user_home_dir_t:s0 to system_u:object_r:kubernetes_home_t:s0
++gen_require(`
++	type initrc_t;
++')
++userdom_user_home_dir_filetrans(initrc_t, kubernetes_home_t, dir, ".kube")
++
++# kube-proxy and Cilium mount /run/xtables.lock as a hostPath of type FileOrCreate, so kubelet
++# creates it. Give it the type iptables itself would create it with.
++# avc:  denied  { getattr } for comm="systemd-tmpfile" path="/run/xtables.lock" scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:kubernetes_runtime_t:s0 tclass=file
++gen_require(`
++	type iptables_runtime_t;
++')
++files_runtime_filetrans(kubelet_t, iptables_runtime_t, file, "xtables.lock")
++allow kubelet_t iptables_runtime_t:file { create_file_perms rw_file_perms };
 diff --git a/policy/modules/services/ssh.te b/policy/modules/services/ssh.te
 index 1f6f8d9..5bea048 100644
 --- a/policy/modules/services/ssh.te
@@ -675,6 +889,20 @@ index 6c555dc..6e8e9d1 100644
 +#
 +files_var_lib_filetrans(initrc_t, init_var_lib_t, dir, "systemd")
 +userdom_user_home_dir_filetrans_user_home_content(initrc_t, file)
+diff --git a/policy/modules/system/iptables.te b/policy/modules/system/iptables.te
+index 73f3810..dacf396 100644
+--- a/policy/modules/system/iptables.te
++++ b/policy/modules/system/iptables.te
+@@ -172,3 +172,9 @@ optional_policy(`
+ optional_policy(`
+ 	unconfined_use_fds(iptables_t)
+ ')
++
++# Flatcar: iptables ships "f /run/xtables.lock" in tmpfiles.d; kube-proxy and Cilium bind-mount it.
++# avc:  denied  { create } for comm="systemd-tmpfile" name="xtables.lock" scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:iptables_runtime_t:s0 tclass=file
++optional_policy(`
++	systemd_tmpfilesd_managed(iptables_runtime_t)
++')
 diff --git a/policy/modules/system/libraries.te b/policy/modules/system/libraries.te
 index 5d3c5a4..84dac3f 100644
 --- a/policy/modules/system/libraries.te
@@ -759,6 +987,43 @@ index 853a4c5..ecdd22c 100644
  optional_policy(`
  	udev_read_runtime_files(lvm_t)
  ')
+diff --git a/policy/modules/system/selinuxutil.te b/policy/modules/system/selinuxutil.te
+index 37f6d6d..0250129 100644
+--- a/policy/modules/system/selinuxutil.te
++++ b/policy/modules/system/selinuxutil.te
+@@ -819,3 +819,32 @@ ifdef(`distro_gentoo',`
+ 	# Fix bug #541990 - Grant setfscreate privilege to allow semanage_migrate_store to work properly
+ 	allow semanage_t self:process { setfscreate };
+ ')
++
++########################################
++#
++# Flatcar: writable module store in /var/lib/selinux (flatcar-selinux-store.service)
++#
++
++# After a commit libsemanage restores the file contexts of what it wrote (store and
++# /etc/selinux/<type>), which changes the SELinux user of files semodule created as unconfined_u.
++# avc:  denied  { relabelfrom } for comm="semodule" name="seusers.linked" scontext=unconfined_u:unconfined_r:semanage_t:s0 tcontext=unconfined_u:object_r:semanage_store_t:s0 tclass=file
++# avc:  denied  { relabelfrom } for comm="semodule" scontext=unconfined_u:unconfined_r:semanage_t:s0 tcontext=system_u:object_r:file_context_t:s0 tclass=file
++# avc:  denied  { relabelfrom } for comm="semodule" scontext=unconfined_u:unconfined_r:semanage_t:s0 tcontext=unconfined_u:object_r:policy_config_t:s0 tclass=file
++# policy_config_t needs the neverallow exemption of setfiles_t (seutil_relabelto_bin_policy);
++# semanage_t already writes that binary policy, so relabelling it adds no access.
++allow semanage_t semanage_store_t:dir relabel_dir_perms;
++allow semanage_t { semanage_store_t file_context_t selinux_config_t }:file relabel_file_perms;
++allow semanage_t policy_config_t:file relabelfrom;
++seutil_relabelto_bin_policy(semanage_t)
++# Changing the SELinux user of an object (unconfined_u -> system_u) is constrained to domains with the
++# object identity exemption, as setfiles_t has; the type is unchanged, so this is no new access.
++# avc:  denied  { relabelto } for comm="semodule" name="users_extra" scontext=unconfined_u:unconfined_r:semanage_t:s0 tcontext=system_u:object_r:semanage_store_t:s0 tclass=file
++domain_obj_id_change_exemption(semanage_t)
++
++# genhomedircon looks at every mount point while searching for home directory roots,
++# including kubelet and container volumes.
++# avc:  denied  { search } for comm="semodule" name="kubelet" scontext=unconfined_u:unconfined_r:semanage_t:s0 tcontext=system_u:object_r:container_file_t:s0 tclass=dir
++# avc:  denied  { getattr } for comm="semodule" scontext=unconfined_u:unconfined_r:semanage_t:s0 tcontext=system_u:object_r:fs_t:s0 tclass=filesystem
++files_dontaudit_search_all_dirs(semanage_t)
++fs_dontaudit_getattr_all_fs(semanage_t)
++kernel_dontaudit_search_unlabeled(semanage_t)
 diff --git a/policy/modules/system/systemd.te b/policy/modules/system/systemd.te
 index 99e22c4..a641ab3 100644
 --- a/policy/modules/system/systemd.te
