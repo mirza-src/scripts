@@ -140,7 +140,7 @@ Consequences that matter for labeling:
 
 - Kernel: `CONFIG_SECURITY_SELINUX=y`, in `CONFIG_LSM`.
 - Policy: Gentoo refpolicy, type `mcs`, modules base, container, dbus,
-  policykit, sssd, unconfined. Flatcar's changes are one patch:
+  policykit, sssd, unconfined (stage 2 adds docker). Flatcar's changes are one patch:
   `coreos/user-patches/sec-policy/flatcar-selinux-patches/0001-Flatcar-modifications.patch`.
 - Default mode: permissive.
 - `/usr` is unlabeled. So no domain transition ever happens and **every host
@@ -190,7 +190,7 @@ Parts that need to change, grouped by repo location:
 | Kernel | `sys-kernel/coreos-modules/files/*config*` | `CONFIG_EROFS_FS_SECURITY=y` is already set (confirmed). Policy needs `fs_use_xattr` for erofs, btrfs, overlay; labels on all three are honoured at runtime. |
 | Rootfs created at boot (done, stage 1) | bootengine (initrd), tmpfiles, a new unit | `/`, `/var`, `/etc` upper are created with no policy loaded. Needs a relabel after policy load on first boot, or policy-aware creation in the initrd. Must not relabel overlay files whose label is already right (copy-up). |
 | Ignition-written files (done, stage 1) | `sys-apps/ignition/*.ebuild` | Flip `selinuxRelabel` to true so Ignition labels what it writes; needs `setfiles` in the initrd. |
-| Policy for host domains | policy patch | Later stages. The `kernel_t` allow-rules become irrelevant; real domains (`init_t`, `sshd_t`, `container_runtime_t`, ...) need to work. |
+| Policy for host domains | policy patch | Later stages. The `kernel_t` allow-rules become irrelevant; real domains (`init_t`, `sshd_t`, `dockerd_t`, ...) need to work. `dockerd_t` covers containerd, the shims, dockerd, docker-proxy and runc as run by the shim; `container_runtime_t` is a file type, not a domain. |
 | systemd access checks | systemd patch 0004 | Later stage: drop it once policy covers systemd. |
 | Tests | `mantle` repo (kola `coreos.selinux.*`) | Expect `kernel_t` contexts in places **(verify)**. |
 | Other artifacts | dev container, container tarball, OEM/extra sysexts | Inherit or need the same labeling. |
@@ -207,10 +207,10 @@ Open risks:
 
 ## 5. Stages
 
-1. **Boot with the entire filesystem labeled, permissive mode.** (this plan)
-2. Boot clean in enforcing mode: no AVC denials on an idle host.
+1. Boot with the entire filesystem labeled, permissive mode. (done)
+2. Boot in enforcing mode. (done, section 7; non-blocking denials remain)
 3. Container runtimes confined properly (containerd, runc, docker; drop the
-   `kernel_t` rules).
+   `kernel_t` rules). (done, section 7)
 4. Kubernetes node: kubelet, CNI, CSI, the kola `kubeadm` tests in enforcing.
 5. Upstreaming: update path for existing machines, test suite, systemd patch.
 
@@ -225,7 +225,8 @@ Done when, on amd64 QEMU in enforcing mode:
 - SSH login as `core` works
 - `docker run --rm busybox true` works
 - `restorecon -Rnv` reports nothing to change on `/usr`, `/etc` and `/`,
-  excluding container storage under `/var/lib` (container-runtime stage)
+  excluding container storage under `/var/lib` (container-runtime stage;
+  clean including storage since stage 2)
 
 Work, in order:
 
@@ -270,8 +271,8 @@ Build note: `image_to_vm.sh` needs the QEMU OEM sysext, so the image build is
 - PID 1 is `init_t`. Own domains: udev, sshd, logind, networkd, resolved,
   dbus, journald and others. update_engine, locksmithd and timesyncd run as
   `initrc_t`. containerd stays `init_t` because its sysext is unlabelled
-  (later, with labelled sysexts: `initrc_t`, because refpolicy has no file
-  context for containerd or dockerd).
+  (with labelled sysexts: `initrc_t`, because Flatcar did not ship
+  refpolicy's docker module; `dockerd_t` since stage 2).
   Login shells stay in `sshd_t` / `local_login_t`; no user domain transition.
 - AVC denials with both audit rules removed: 433 on a normal boot, more on
   first boot. Largest sources: `sshd_t` (partly test artefact),
@@ -349,9 +350,7 @@ Other changes needed to get there:
   `lvm_t` on the `initrc_t` udev cookie semaphore (dm-verity setup in
   `systemd-confext` hung without it); `genfscon 9p nfs_t`;
   `/usr/lib/flatcar/.*` as `bin_t`; machine-id-setup, ldconfig, random-seed,
-  authorized_keys lock; named transitions and a handful of rules so
-  containerd, dockerd (`initrc_t`), runc (`container_engine_t`) and
-  `container_t` work.
+  authorized_keys lock; container rules, replaced in stage 2 (below).
 - `/etc/\.systemd-confext` is `<<none>>`: its metadata sits on a read-only
   pre-policy tmpfs that cannot be relabelled.
 
@@ -362,9 +361,58 @@ Open items for later stages:
   keyrings and logind, `systemd_tmpfiles_t` creates, `udev_t` on the
   unlabelled OEM partition, `systemd_nsresourced_t`.
 - containerd and dockerd run as `initrc_t`, not a runtime domain.
+  Resolved in stage 2.
 - Ignition's own relabel uses `setfiles -f -`, which can in theory skip an
   overlay file whose inode number collides; bootengine's relabel covers it
   on first boot. Untested.
 - The bootengine changes live in an uncommitted local clone, fed to the
   build through a throwaway mirror in `workon/`
   (`.scratch/selinux-stage1/stage1/sync-bootengine.sh`).
+
+### Stage 2 done: container runtimes (2026-11-18, image a14)
+
+Enforcing, amd64 QEMU, first and second boot. Data:
+`.scratch/selinux-stage2/it3/E-boot{1,2}/`; notes in `it1`..`it3/notes.md`.
+
+- containerd, the shims, dockerd, docker-proxy and runc run as `dockerd_t`.
+  The only `kernel_t` processes are kernel threads. Cause of the old
+  `initrc_t`: Flatcar did not ship `sec-policy/selinux-docker`, whose file
+  contexts already cover the sysext paths in `/usr/bin`.
+- Containers run as `container_t` with a distinct MCS pair each, through
+  docker and through containerd's CRI (`crictl`, `enable_selinux`).
+  `ctr run` gives `spc_t`: `ctr` has no label option and refpolicy moves an
+  engine executing `container_ro_file_t` into `spc_t`.
+- Passing: `docker run`, `:z` / `:Z` bind mounts, `-p`, `docker build`,
+  `--tmpfs`, named volumes, `-t`, `exec`, `logs`, `ctr run`, a CRI pod
+  (needs `cgroup_parent` with the systemd cgroup driver).
+- 0 denials with a container type or `kernel_t`, 0 audit records lost.
+  `restorecon` clean on `/`, `/var/lib/containerd`, `/var/lib/docker`,
+  `/var/log/pods`, `/opt/containerd` after all tests. 228 / 216 denials at
+  boot (stage 1: 215 / 207), all pre-existing combinations.
+- Removed: the whole Flatcar `kernel_t` block and the "system not labelled"
+  container hacks, including `container_t var_lib_t:file entrypoint`.
+  Kept, proven hit with an auditallow module: `container_t kernel_t:system
+  module_request` (containers with NET_ADMIN can autoload rtnl-link
+  modules; existing Flatcar decision for flannel) and the stage 1 udev
+  netlink rule.
+
+refpolicy gaps found (details in ADR 0001):
+
+- moby's containerd image store and containerd's CRI do not apply a mount
+  label to the container rootfs, so it stays `container_ro_file_t`, which
+  refpolicy only lets `container_t` read. Worked around with manage rules
+  for `container_t` on `container_ro_file_t`. That type carries no MCS
+  categories, so writes to container rootfs are not separated between
+  containers by MCS. Revisit in the Kubernetes stage (proper mount label).
+- Engine name transitions cover podman and docker graph drivers, not
+  containerd's `snapshots` and `sandboxes`.
+- The `"volumes"` name transition contradicts refpolicy's own file
+  contexts; replaced by `"_data"`.
+- `:z` in a home directory needs `dockerd_t` to search homes and relabel
+  from `user_home_t`; outside homes it needs an admin-set label first.
+- containerd's opt plugin is silently denied creating `/opt/containerd`
+  (`files_dontaudit_manage_usr_dirs`); now labelled `container_var_lib_t`.
+
+Build note: a binpkg is masked whenever its user patch changes, even only
+the header, so `sys-apps/systemd` had to be rebuilt after patch 0009's
+author line changed.
