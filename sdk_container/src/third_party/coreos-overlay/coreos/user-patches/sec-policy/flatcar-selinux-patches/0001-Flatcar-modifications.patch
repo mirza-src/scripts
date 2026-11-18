@@ -21,10 +21,11 @@ Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
  policy/modules/system/init.te           |  22 +++
  policy/modules/system/libraries.te      |  11 ++
  policy/modules/system/locallogin.te     |   9 +-
- policy/modules/system/lvm.te            |  17 ++
+ policy/modules/system/lvm.te            |  31 +++
  policy/modules/system/systemd.te        |  18 ++
  policy/modules/system/udev.te           |  23 +++
- 18 files changed, 565 insertions(+), 5 deletions(-)
+ policy/modules/system/unconfined.if     |  18 ++
+ 19 files changed, 597 insertions(+), 5 deletions(-)
 
 diff --git a/config/file_contexts.subs_dist b/config/file_contexts.subs_dist
 index ecce48a..681e897 100644
@@ -717,10 +718,10 @@ index 4272ab0..5860245 100644
  allow local_login_t self:fifo_file rw_fifo_file_perms;
  allow local_login_t self:sock_file read_sock_file_perms;
 diff --git a/policy/modules/system/lvm.te b/policy/modules/system/lvm.te
-index 853a4c5..405626d 100644
+index 853a4c5..ecdd22c 100644
 --- a/policy/modules/system/lvm.te
 +++ b/policy/modules/system/lvm.te
-@@ -279,6 +279,23 @@ optional_policy(`
+@@ -279,6 +279,37 @@ optional_policy(`
  	systemd_rw_homework_semaphores(lvm_t)
  ')
  
@@ -740,6 +741,20 @@ index 853a4c5..405626d 100644
 +	type initrc_t;
 +')
 +allow lvm_t initrc_t:sem rw_sem_perms;
++
++# FLATCAR:
++#
++# The same udev cookie wait when an admin runs "systemd-sysext refresh"
++# (or merge, or systemd-confext) from a login shell: the semaphore then
++# belongs to unconfined_t and the command hangs forever:
++#
++# avc:  denied  { associate } for comm="dmsetup" ipc_key=223211364
++#   scontext=system_u:system_r:lvm_t:s0
++#   tcontext=unconfined_u:unconfined_r:unconfined_t:s0 tclass=sem
++#
++optional_policy(`
++	unconfined_rw_semaphores(lvm_t)
++')
 +
  optional_policy(`
  	udev_read_runtime_files(lvm_t)
@@ -807,6 +822,35 @@ index e99a72a..0320e13 100644
  allow udev_t self:netlink_generic_socket create_socket_perms;
  allow udev_t self:rawip_socket create_socket_perms;
  # rdma_rename
+diff --git a/policy/modules/system/unconfined.if b/policy/modules/system/unconfined.if
+index 6c48561..4c70d56 100644
+--- a/policy/modules/system/unconfined.if
++++ b/policy/modules/system/unconfined.if
+@@ -433,6 +433,24 @@ interface(`unconfined_dontaudit_read_pipes',`
+ 	dontaudit $1 unconfined_t:fifo_file read;
+ ')
+ 
++########################################
++## <summary>
++##	Read and write unconfined domain semaphores.
++## </summary>
++## <param name="domain">
++##	<summary>
++##	Domain allowed access.
++##	</summary>
++## </param>
++#
++interface(`unconfined_rw_semaphores',`
++	gen_require(`
++		type unconfined_t;
++	')
++
++	allow $1 unconfined_t:sem rw_sem_perms;
++')
++
+ ########################################
+ ## <summary>
+ ##	Read and write unconfined domain unnamed pipes.
 -- 
 2.51.0
 
