@@ -529,7 +529,10 @@ build_selinux_policy() {
   if [[ -e "${root_fs_dir}/etc/selinux/mcs/contexts/files/file_contexts" ]]; then
     return 0
   fi
-  sudo semodule -n -s mcs -p "${root_fs_dir}" -i "${root_fs_dir}"/usr/share/selinux/mcs/*.pp
+  # Priority 100 marks the vendor modules; "semodule -i" on a node uses 400,
+  # so local modules override vendor ones and the store sync can tell them
+  # apart (see docs/adr/0003-writable-policy-store.md).
+  sudo semodule -n -s mcs -p "${root_fs_dir}" -X 100 -i "${root_fs_dir}"/usr/share/selinux/mcs/*.pp
 }
 
 # Fail if any inode under the given directory lacks an SELinux label. /usr is

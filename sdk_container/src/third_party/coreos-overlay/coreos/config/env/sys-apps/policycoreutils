@@ -1,9 +1,11 @@
 # sys-apps/policycoreutils creates /var/lib/selinux directory in
 # src_install and then needs it to be available when running
 # pkg_postinst, because it does a policy module rebuild there. We want
-# the policies to be in /usr/lib/selinux/policy and /var/lib/selinux
-# to be a symlink to it, so we need to fall back to this hack, where
-# we set the paths up the way we want.
+# the vendor policy store to be in /usr/lib/selinux/policy, so we
+# need to fall back to this hack, where we set the paths up the way we
+# want. The /var/lib/selinux symlink is for the build only; on a node,
+# /var/lib/selinux is the writable store that
+# flatcar-selinux-store.service keeps in step with the vendor store.
 cros_post_src_install_flatcar_modifications() {
     vendorize_pam_files
 
@@ -11,14 +13,78 @@ cros_post_src_install_flatcar_modifications() {
     mv "${ED}/var/lib/selinux" "${ED}/usr/lib/selinux/policy"
     dosym -r /usr/lib/selinux/policy /var/lib/selinux
 
-    # the ebuild does not inherit the tmpfiles eclass, so we opencode
-    # the newtmpfiles function here
-    (
-        insopts -m 0644
-        insinto /usr/lib/tmpfiles.d
-        newins - 10-var-lib-selinux.conf <<'EOF'
-#Type	Path			Mode	UID 	GID 	Age	Argument
-L	/var/lib/selinux/	-	-	-	-	../../usr/lib/selinux/policy
+    exeinto /usr/lib/flatcar
+    newexe - selinux-store-sync <<'EOF'
+#!/bin/bash
+# Keep the writable SELinux module store in /var/lib/selinux in step with
+# the vendor store in /usr/lib/selinux/policy, which /usr updates replace.
+# Vendor modules are at priority 100; everything else in the store (local
+# modules, "semanage" customisations in *.local files, disabled modules) is
+# the node's own and is kept. If the node has any, the policy is rebuilt
+# with them and loaded; the initrd has already dropped the stale build from
+# /etc, so until then the new vendor policy is loaded.
+set -euo pipefail
+type=$(sed -n 's/^SELINUXTYPE=//p' /etc/selinux/config)
+vendor="/usr/lib/selinux/policy/${type}"
+store="/var/lib/selinux/${type}"
+stamp="${store}/flatcar-vendor-policy.sha256"
+if [[ ! -d "${vendor}/active" ]]; then
+    echo "No vendor policy store in ${vendor}, nothing to sync" >&2
+    exit 0
+fi
+id=$(sha256sum < "${vendor}/active/policy.kern" | cut -d ' ' -f 1)
+# Releases before the writable store had a symlink to the vendor store here.
+if [[ -L /var/lib/selinux ]]; then
+    rm /var/lib/selinux
+fi
+if [[ -d "${store}" ]]; then
+    if [[ -f "${stamp}" && "$(<"${stamp}")" == "${id}" ]]; then
+        exit 0
+    fi
+    # Anything not at the vendor priority is the node's own.
+    local_changes=$(find "${store}/active/modules" -mindepth 1 -maxdepth 1 ! -name 100 ! -name disabled -print -quit)
+    if [[ -z "${local_changes}" && -d "${store}/active/modules/disabled" ]]; then
+        local_changes=$(find "${store}/active/modules/disabled" -mindepth 1 -print -quit)
+    fi
+    if [[ -z "${local_changes}" ]]; then
+        local_changes=$(find "${store}/active" -maxdepth 1 -name '*.local' -size +0 -print -quit)
+    fi
+    if [[ -n "${local_changes}" ]]; then
+        echo "Vendor policy changed, rebuilding it with the local changes in ${store}"
+        rm -rf "${store}/active/modules/100"
+        cp -r "${vendor}/active/modules/100" "${store}/active/modules/100"
+        restorecon -R "${store}"
+        semodule -B
+        echo "${id}" > "${stamp}"
+        exit 0
+    fi
+    rm -rf "${store}"
+fi
+mkdir -p /var/lib/selinux
+cp -r "${vendor}" "${store}"
+echo "${id}" > "${stamp}"
+restorecon -R /var/lib/selinux
+echo "Created ${store} from the vendor policy store"
 EOF
-    )
+
+    insinto /usr/lib/systemd/system
+    newins - flatcar-selinux-store.service <<'EOF'
+[Unit]
+Description=Sync the writable SELinux policy store with the vendor policy
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+ConditionSecurity=selinux
+ConditionPathExists=/etc/selinux/config
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/flatcar/selinux-store-sync
+
+[Install]
+WantedBy=sysinit.target
+EOF
+    dosym ../flatcar-selinux-store.service /usr/lib/systemd/system/sysinit.target.wants/flatcar-selinux-store.service
 }

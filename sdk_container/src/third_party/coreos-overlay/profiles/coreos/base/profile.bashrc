@@ -118,6 +118,17 @@ cros_setup_hooks() {
 }
 cros_setup_hooks
 
+# Policy modules shipped with Flatcar go into the module store at
+# priority 100 instead of semodule's default 400, which is what
+# "semodule -i" uses on a node. Local modules then override vendor
+# ones of the same name, and removing a local module does not remove
+# the vendor one. selinux-policy-2.eclass calls plain semodule.
+if [[ ${CATEGORY} == sec-policy ]]; then
+    semodule() {
+        command semodule -X 100 "$@"
+    }
+fi
+
 # Remove any debug build-id symlinks that are broken because of INSTALL_MASK,
 # and also remove their associated debug files to avoid wasting space.
 cros_post_pkg_preinst_rm_masked_debug_files() {
