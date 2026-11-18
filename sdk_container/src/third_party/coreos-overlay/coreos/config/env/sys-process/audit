@@ -22,18 +22,25 @@ cros_post_src_install_audit_flatcar_modifications() {
 # This is to clear out old rules, so we don't append to them.
 -D
 EOF
+    # On the exclude list the kernel drops a record as soon as any rule
+    # matches, whatever the rule's action, so "exclude,never" excludes
+    # too. Records are kept by leaving their types out of every rule.
     newins - 80-selinux.rules <<'EOF'
-# Enable all SELinux related events
-# 1400 to 1499 are for kernel SELinux use (see /include/uapi/linux/audit.h)
+# SELinux events are kept: 1400 to 1499 (kernel, see
+# include/uapi/linux/audit.h) and USER_AVC (1107, userspace object
+# managers such as dbus). 99-default.rules does not match them.
 
--a exclude,never -F msgtype>=1400 -F msgtype<=1499
+# Denials come in bursts at boot; queue them instead of losing them.
+-b 8192
 EOF
     newins - 99-default.rules <<'EOF'
-# Always report changes to the audit subsystem itself.
--a exclude,never -F msgtype=CONFIG_CHANGE
-
-# Ignore everything else.
--a exclude,always -F msgtype>0
+# Exclude everything except USER_AVC (1107), CONFIG_CHANGE (1305,
+# changes to the audit subsystem itself) and the SELinux range
+# 1400-1499. A record matching any exclude rule is dropped.
+-a exclude,always -F msgtype<1107
+-a exclude,always -F msgtype>1107 -F msgtype<1305
+-a exclude,always -F msgtype>1305 -F msgtype<1400
+-a exclude,always -F msgtype>1499
 EOF
     # Upstream wants these to have restrictive perms.
     fperms 0640 /etc/audit/rules.d/{00-clear.rules,80-selinux.rules,99-default.rules}
