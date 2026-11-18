@@ -18,3 +18,8 @@ Most of these patches are not really upstreamable:
   - workaround for issues with default k8s coredns config
 - `0008-units-Make-multi-user.target-the-default-target.patch`
   - change default.target to a suitable symlink for Flatcar
+- `0009-sysext-Allow-to-re-start-units-from-extension-releas.patch`
+  - backport of EXTENSION_RESTART_UNITS from systemd 262
+- `0010-sysext-Load-libselinux-before-forking-the-merge-chil.patch`
+  - without it the merged /usr root is labelled like the tmpfs workspace, which confined SELinux domains cannot search
+  - upstreamable

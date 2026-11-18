@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mirza Esaaf Shuja <mirza@giantswarm.io>
+Date: Tue, 17 Nov 2026 14:00:00 +0100
+Subject: [PATCH] sysext: Load libselinux before forking the merge child
+
+The (sd-merge) child is forked with dlopen() blocked, and libselinux
+was only loaded lazily inside it, so loading failed with "Refusing
+loading of 'libselinux.so.1'" and mac_selinux_fix_full() silently did
+nothing. The merged hierarchy root and .systemd-sysext then kept the
+label of the tmpfs workspace (initrc_state_t when run from
+systemd-sysext.service) instead of the hierarchy's label, and confined
+domains could not search /usr.
+
+Signed-off-by: Mirza Esaaf Shuja <mirza@giantswarm.io>
+
+---
+ src/sysext/sysext.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/sysext/sysext.c b/src/sysext/sysext.c
+index 242edcd..e062d66 100644
+--- a/src/sysext/sysext.c
++++ b/src/sysext/sysext.c
+@@ -2268,6 +2268,10 @@ static int merge(ImageClass image_class,
+         (void) DLOPEN_CRYPTSETUP(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_RECOMMENDED);
+         (void) DLOPEN_LIBBLKID(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED);
+         (void) DLOPEN_LIBMOUNT(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED);
++        /* The child below runs with dlopen() blocked, but labels the hierarchy root and its
++         * metadata with libselinux. Without loading it here, the merged hierarchy root stays
++         * labelled like the tmpfs workspace and confined domains cannot traverse it. */
++        (void) DLOPEN_LIBSELINUX(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_RECOMMENDED);
+ 
+         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+         r = pidref_safe_fork("(sd-merge)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS, &pidref);
+-- 
+2.51.0
+
