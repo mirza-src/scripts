@@ -59,8 +59,11 @@ src_prepare() {
 }
 
 src_compile() {
+	# Ignition runs in the initrd, where no SELinux policy is loaded, so files it
+	# writes stay unlabelled unless it labels them itself. bootengine labels the
+	# root filesystem only when it was never labelled, which misses later runs.
 	ego build \
-		-ldflags "-X github.com/flatcar/ignition/v2/internal/version.Raw=${PV} -X github.com/flatcar/ignition/v2/internal/distro.selinuxRelabel=false" \
+		-ldflags "-X github.com/flatcar/ignition/v2/internal/version.Raw=${PV} -X github.com/flatcar/ignition/v2/internal/distro.selinuxRelabel=true" \
 		"${S}"/internal/main.go
 }
 
