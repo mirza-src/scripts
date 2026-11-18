@@ -103,6 +103,10 @@ create_prod_image() {
 
   local root_with_everything="${root_fs_dir}"
 
+  # build_sysext labels sysexts with the policy found in its base squashfs,
+  # which is made from this root, so the policy has to exist already.
+  build_selinux_policy "${root_fs_dir}"
+
   # Call helper script for adding sysexts to the base OS.
   # Helper will generate a rootfs dir with all packages (base OS and sysexts) included.
   local root_sysext_mergedir="${BUILD_DIR}/rootfs-with-sysext-pkgs"
