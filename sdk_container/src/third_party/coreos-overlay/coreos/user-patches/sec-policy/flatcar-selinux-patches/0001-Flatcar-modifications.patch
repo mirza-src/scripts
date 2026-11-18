@@ -11,25 +11,36 @@ Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
  policy/modules/kernel/corecommands.fc   |  10 +
  policy/modules/kernel/corenetwork.if.in |  26 +++
  policy/modules/kernel/corenetwork.te.in |  12 +-
- policy/modules/kernel/files.fc          |   9 +
+ policy/modules/kernel/files.fc          |  29 +++
  policy/modules/kernel/files.if          |  45 ++++
+ policy/modules/kernel/files.te          |  13 ++
  policy/modules/kernel/filesystem.te     |  10 +
  policy/modules/services/container.fc    |  15 +-
  policy/modules/services/container.if    |   1 +
  policy/modules/services/container.te    | 290 +++++++++++++++++++++++-
  policy/modules/services/docker.te       |  56 +++++
- policy/modules/services/kubernetes.te   | 101 ++++++++-
- policy/modules/services/ssh.te          |  13 +-
- policy/modules/system/init.te           |  22 ++
+ policy/modules/services/kubernetes.te   | 117 +++++++++-
+ policy/modules/services/policykit.te    |  13 ++
+ policy/modules/services/ssh.te          |  44 +++-
+ policy/modules/services/sssd.te         |  17 ++
+ policy/modules/system/authlogin.fc      |   7 +
+ policy/modules/system/authlogin.te      |   8 +
+ policy/modules/system/getty.fc          |   9 +
+ policy/modules/system/getty.te          |  13 ++
+ policy/modules/system/init.te           |  52 +++++
  policy/modules/system/iptables.te       |   6 +
  policy/modules/system/libraries.te      |  11 +
- policy/modules/system/locallogin.te     |   9 +-
+ policy/modules/system/locallogin.te     |  27 ++-
+ policy/modules/system/logging.te        |  29 +++
  policy/modules/system/lvm.te            |  31 +++
+ policy/modules/system/modutils.fc       |  10 +
  policy/modules/system/selinuxutil.te    |  29 +++
- policy/modules/system/systemd.te        |  18 ++
- policy/modules/system/udev.te           |  23 ++
+ policy/modules/system/systemd.fc        |  14 ++
+ policy/modules/system/systemd.if        |  25 ++
+ policy/modules/system/systemd.te        | 219 ++++++++++++++++++
+ policy/modules/system/udev.te           |  52 +++++
  policy/modules/system/unconfined.if     |  18 ++
- 23 files changed, 782 insertions(+), 7 deletions(-)
+ 34 files changed, 1285 insertions(+), 7 deletions(-)
 
 diff --git a/config/file_contexts.subs_dist b/config/file_contexts.subs_dist
 index ecce48a..681e897 100644
@@ -173,7 +184,7 @@ index 6902c41..afb537a 100644
  # Infiniband
  corenet_ib_access_all_pkeys(corenet_unconfined_type)
 diff --git a/policy/modules/kernel/files.fc b/policy/modules/kernel/files.fc
-index aa27e53..5a75573 100644
+index aa27e53..1a3d6b6 100644
 --- a/policy/modules/kernel/files.fc
 +++ b/policy/modules/kernel/files.fc
 @@ -47,6 +47,15 @@ ifdef(`distro_suse',`
@@ -192,6 +203,30 @@ index aa27e53..5a75573 100644
  /etc/blkid(/.*)?		gen_context(system_u:object_r:etc_runtime_t,s0)
  /etc/cmtab		--	gen_context(system_u:object_r:etc_runtime_t,s0)
  /etc/fstab\.REVOKE	--	gen_context(system_u:object_r:etc_runtime_t,s0)
+@@ -274,3 +283,23 @@ ifndef(`distro_redhat',`
+ /var/tmp/systemd-private-[^/]+/tmp	-d	gen_context(system_u:object_r:tmp_t,s0-mls_systemhigh)
+ /var/tmp/systemd-private-[^/]+/tmp/.*	<<none>>
+ /var/tmp/vi\.recover	-d	gen_context(system_u:object_r:tmp_t,s0)
++#
++# FLATCAR:
++#
++# The OEM partition holds the OEM sysext images, oem-release and grub.cfg.
++# Labelled at image build, like the sysext images in /usr. Unlabelled, udev
++# and tmpfiles trip over it on every boot:
++#
++# avc:  denied  { getattr } for comm="(udev-worker)" path="/oem/sysext/oem-qemu-....raw"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:object_r:unlabeled_t:s0 tclass=file
++#
++/oem(/.*)?			gen_context(system_u:object_r:usr_t,s0)
++#
++# systemd's tmpfiles creates /run/varlink/registry in the initrd, before any
++# policy is loaded. PID1 relabels /run after loading the policy, but only paths
++# file_contexts knows:
++#
++# avc:  denied  { write } for comm="systemd-tmpfile" name="registry"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=dir
++#
++/run/varlink(/.*)?		gen_context(system_u:object_r:var_run_t,s0)
 diff --git a/policy/modules/kernel/files.if b/policy/modules/kernel/files.if
 index 47698fd..710ba58 100644
 --- a/policy/modules/kernel/files.if
@@ -245,6 +280,32 @@ index 47698fd..710ba58 100644
 +	relabelfrom_blk_files_pattern($1, { file_type -policy_config_t $2 }, { file_type -policy_config_t $2 })
 +	relabelfrom_chr_files_pattern($1, { file_type -policy_config_t $2 }, { file_type -policy_config_t $2 })
 +')
+diff --git a/policy/modules/kernel/files.te b/policy/modules/kernel/files.te
+index 8de238d..893bbef 100644
+--- a/policy/modules/kernel/files.te
++++ b/policy/modules/kernel/files.te
+@@ -182,8 +182,21 @@ type var_run_t;
+ files_runtime_file(var_run_t)
+ files_mountpoint(var_run_t)
+ 
++#
++# FLATCAR:
++#
++# d /var/spool (var.conf) and C /var/lib/nfs/{etab,rmtab,state,xtab}
++# (nfs-utils; without the rpc module /var/lib/nfs is var_lib_t):
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="spool"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:var_spool_t:s0 tclass=dir
++# avc:  denied  { create } for comm="systemd-tmpfile" name="etab"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:var_lib_t:s0 tclass=file
++#
+ optional_policy(`
+ 	systemd_tmpfilesd_managed(var_run_t)
++	systemd_tmpfilesd_managed(var_spool_t)
++	systemd_tmpfilesd_managed(var_lib_t)
+ ')
+ 
+ #
 diff --git a/policy/modules/kernel/filesystem.te b/policy/modules/kernel/filesystem.te
 index 8eec541..64ac348 100644
 --- a/policy/modules/kernel/filesystem.te
@@ -706,7 +767,7 @@ index f40713d..a1bba0d 100644
 +# avc:  denied  { read } for comm="containerd" name="overcommit_memory" scontext=system_u:system_r:dockerd_t:s0 tcontext=system_u:object_r:sysctl_vm_overcommit_t:s0 tclass=file
 +kernel_read_vm_overcommit_sysctl(dockerd_t)
 diff --git a/policy/modules/services/kubernetes.te b/policy/modules/services/kubernetes.te
-index a60a11c..edd1d64 100644
+index a60a11c..7ea5ec0 100644
 --- a/policy/modules/services/kubernetes.te
 +++ b/policy/modules/services/kubernetes.te
 @@ -32,6 +32,11 @@ role kubernetes_roles types kubelet_t;
@@ -747,7 +808,7 @@ index a60a11c..edd1d64 100644
  
  container_manage_dirs(kubeadm_t)
  container_manage_files(kubeadm_t)
-@@ -656,3 +671,87 @@ corecmd_list_bin(kubectl_t)
+@@ -656,3 +671,103 @@ corecmd_list_bin(kubectl_t)
  # in the config directory
  kubernetes_read_config(kubectl_t)
  kubernetes_manage_config_files(kubectl_t)
@@ -835,8 +896,45 @@ index a60a11c..edd1d64 100644
 +')
 +files_runtime_filetrans(kubelet_t, iptables_runtime_t, file, "xtables.lock")
 +allow kubelet_t iptables_runtime_t:file { create_file_perms rw_file_perms };
++
++# FLATCAR: the process start time metric (component-base, via prometheus
++# procfs) first checks with statfs() that /proc is procfs. Denied (dontaudit),
++# kubelet logs "Could not get process start time, permission denied":
++#
++# avc:  denied  { getattr } for comm="kubelet" name="/" dev="proc"
++#   scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:proc_t:s0 tclass=filesystem
++#
++kernel_getattr_proc(kubelet_t)
++
++# go-selinux reads the SELinux config for the policy type (dontaudited):
++#
++# avc:  denied  { read } for comm="kubelet" name="config"
++#   scontext=system_u:system_r:kubelet_t:s0 tcontext=system_u:object_r:selinux_config_t:s0 tclass=file
++#
++seutil_read_config(kubelet_t)
+diff --git a/policy/modules/services/policykit.te b/policy/modules/services/policykit.te
+index 82e9d55..256fe48 100644
+--- a/policy/modules/services/policykit.te
++++ b/policy/modules/services/policykit.te
+@@ -277,3 +277,16 @@ userdom_read_all_users_state(policykit_resolve_t)
+ optional_policy(`
+ 	dbus_system_bus_client(policykit_resolve_t)
+ ')
++
++########################################
++#
++# FLATCAR:
++#
++# d /var/lib/polkit-1 (polkit's tmpfiles.d):
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="polkit-1"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:policykit_var_lib_t:s0 tclass=dir
++#
++optional_policy(`
++	systemd_tmpfilesd_managed(policykit_var_lib_t)
++')
 diff --git a/policy/modules/services/ssh.te b/policy/modules/services/ssh.te
-index 1f6f8d9..5bea048 100644
+index 1f6f8d9..a40a2a8 100644
 --- a/policy/modules/services/ssh.te
 +++ b/policy/modules/services/ssh.te
 @@ -17,7 +17,18 @@ gen_tunable(allow_ssh_keysign, false)
@@ -859,11 +957,143 @@ index 1f6f8d9..5bea048 100644
  
  ## <desc>
  ## <p>
+@@ -403,3 +414,34 @@ ifdef(`distro_gentoo',`
+ 	# Fix bug #529336 - Allow ssh_t to read/write sshd_tmp_t sockets (ssh agent forwarding)
+ 	allow ssh_t sshd_tmp_t:sock_file rw_sock_file_perms;
+ ')
++
++########################################
++#
++# FLATCAR:
++#
++# pam_keyinit gives the session a new keyring in the user's context, which
++# sshd-session then writes to and sets the permissions of (local_login_t has
++# the same through userdom_manage_all_users_keys):
++#
++# avc:  denied  { write } for comm="sshd-session"
++#   scontext=system_u:system_r:sshd_t:s0 tcontext=unconfined_u:unconfined_r:unconfined_t:s0 tclass=key
++# avc:  denied  { setattr } for comm="sshd-session"
++#   scontext=system_u:system_r:sshd_t:s0 tcontext=unconfined_u:unconfined_r:unconfined_t:s0 tclass=key
++#
++userdom_manage_all_users_keys(sshd_t)
++
++# pam_motd shows /run/flatcar/motd (ssh.te grants this only on Debian):
++#
++# avc:  denied  { read } for comm="sshd-session" name="motd"
++#   scontext=system_u:system_r:sshd_t:s0 tcontext=system_u:object_r:pam_motd_runtime_t:s0 tclass=file
++#
++auth_read_pam_motd_dynamic(sshd_t)
++
++# pam_systemd registers the session over logind's varlink socket:
++#
++# avc:  denied  { connectto } for comm="sshd-session" path="/run/systemd/io.systemd.Login"
++#   scontext=system_u:system_r:sshd_t:s0 tcontext=system_u:system_r:systemd_logind_t:s0 tclass=unix_stream_socket
++#
++optional_policy(`
++	systemd_stream_connect_logind(sshd_t)
++')
+diff --git a/policy/modules/services/sssd.te b/policy/modules/services/sssd.te
+index f356770..b90a8fc 100644
+--- a/policy/modules/services/sssd.te
++++ b/policy/modules/services/sssd.te
+@@ -125,3 +125,20 @@ optional_policy(`
+ 	kerberos_manage_host_rcache(sssd_t)
+ 	kerberos_tmp_filetrans_host_rcache(sssd_t, file, "host_0")
+ ')
++
++########################################
++#
++# FLATCAR:
++#
++# sssd's tmpfiles.d creates /var/lib/sss/... and /var/log/sssd at boot:
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="sss"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:sssd_var_lib_t:s0 tclass=dir
++# avc:  denied  { create } for comm="systemd-tmpfile" name="sssd"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:sssd_var_log_t:s0 tclass=dir
++#
++optional_policy(`
++	systemd_tmpfilesd_managed(sssd_var_lib_t)
++	systemd_tmpfilesd_managed(sssd_public_t)
++	systemd_tmpfilesd_managed(sssd_var_log_t)
++')
+diff --git a/policy/modules/system/authlogin.fc b/policy/modules/system/authlogin.fc
+index 3f13fa9..2a9e873 100644
+--- a/policy/modules/system/authlogin.fc
++++ b/policy/modules/system/authlogin.fc
+@@ -73,3 +73,10 @@ ifdef(`distro_gentoo',`
+ /run/sudo/ts/%{USERNAME}	gen_context(system_u:object_r:pam_runtime_t,s0)
+ /var/(db|adm)/sudo(/.*)?	gen_context(system_u:object_r:pam_runtime_t,s0)
+ /var/lib/sudo(/.*)?	gen_context(system_u:object_r:pam_runtime_t,s0)
++#
++# FLATCAR:
++#
++# motdgen writes the login banner pam_motd shows (/etc/motd links here). See
++# the type transitions in init.te.
++#
++/run/flatcar/motd	--	gen_context(system_u:object_r:pam_motd_runtime_t,s0)
+diff --git a/policy/modules/system/authlogin.te b/policy/modules/system/authlogin.te
+index 157c855..76128ab 100644
+--- a/policy/modules/system/authlogin.te
++++ b/policy/modules/system/authlogin.te
+@@ -543,6 +543,14 @@ optional_policy(`
+ 
+ optional_policy(`
+ 	sssd_stream_connect(nsswitch_domain)
++	# FLATCAR: libnss_sss reads its memory cache in /var/lib/sss/mc first
++	# (nsswitch.conf has "sss"); the directory exists once tmpfiles may create it:
++	#
++	# avc:  denied  { search } for comm="sshd-session" name="mc"
++	#   scontext=system_u:system_r:sshd_t:s0 tcontext=system_u:object_r:sssd_public_t:s0 tclass=dir
++	# (same for local_login_t, system_dbusd_t)
++	#
++	sssd_read_public_files(nsswitch_domain)
+ ')
+ 
+ optional_policy(`
+diff --git a/policy/modules/system/getty.fc b/policy/modules/system/getty.fc
+index 116ea64..edc147e 100644
+--- a/policy/modules/system/getty.fc
++++ b/policy/modules/system/getty.fc
+@@ -12,3 +12,12 @@
+ 
+ /var/spool/fax(/.*)?		gen_context(system_u:object_r:getty_runtime_t,s0)
+ /var/spool/voice(/.*)?		gen_context(system_u:object_r:getty_runtime_t,s0)
++#
++# FLATCAR:
++#
++# issuegen (from issuegen.service and a udev rule) writes the console login
++# banner (/run/issue, from the snippets in /run/issue.d) agetty shows.
++# See the type transitions in init.te and udev.te.
++#
++/run/issue		--	gen_context(system_u:object_r:getty_runtime_t,s0)
++/run/issue\.d(/.*)?		gen_context(system_u:object_r:getty_runtime_t,s0)
+diff --git a/policy/modules/system/getty.te b/policy/modules/system/getty.te
+index 7ca073b..1e91e37 100644
+--- a/policy/modules/system/getty.te
++++ b/policy/modules/system/getty.te
+@@ -131,3 +131,16 @@ optional_policy(`
+ optional_policy(`
+ 	ppp_domtrans(getty_t)
+ ')
++
++########################################
++#
++# FLATCAR:
++#
++# agetty looks into its credentials directory, a per-unit tmpfs:
++#
++# avc:  denied  { search } for comm="agetty" name="credentials"
++#   scontext=system_u:system_r:getty_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=dir
++# avc:  denied  { read } for comm="agetty" name="/"
++#   scontext=system_u:system_r:getty_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=dir
++#
++fs_list_tmpfs(getty_t)
 diff --git a/policy/modules/system/init.te b/policy/modules/system/init.te
-index 6c555dc..6e8e9d1 100644
+index 6c555dc..5d78b99 100644
 --- a/policy/modules/system/init.te
 +++ b/policy/modules/system/init.te
-@@ -1763,3 +1763,25 @@ optional_policy(`
+@@ -1763,3 +1763,55 @@ optional_policy(`
  	userdom_dontaudit_write_user_tmp_files(systemprocess)
  	userdom_dontaudit_use_user_terminals(systemprocess)
  ')
@@ -889,6 +1119,36 @@ index 6c555dc..6e8e9d1 100644
 +#
 +files_var_lib_filetrans(initrc_t, init_var_lib_t, dir, "systemd")
 +userdom_user_home_dir_filetrans_user_home_content(initrc_t, file)
++
++########################################
++#
++# FLATCAR:
++#
++# motdgen and issuegen run from units as initrc_t and write the login banners
++# to /run/flatcar/motd (pam_motd, via /etc/motd) and /run/issue.d (agetty).
++# As initrc_runtime_t neither sshd/login nor agetty may read them:
++#
++# avc:  denied  { search } for comm="sshd-session" name="flatcar"
++#   scontext=system_u:system_r:sshd_t:s0 tcontext=system_u:object_r:initrc_runtime_t:s0 tclass=dir
++# avc:  denied  { getattr } for comm="agetty" path="/run/issue.d"
++#   scontext=system_u:system_r:getty_t:s0 tcontext=system_u:object_r:initrc_runtime_t:s0 tclass=dir
++#
++gen_require(`
++	type getty_runtime_t, pam_motd_runtime_t;
++')
++files_runtime_filetrans(initrc_t, var_run_t, dir, "flatcar")
++files_runtime_filetrans(initrc_t, pam_motd_runtime_t, file, "motd")
++files_runtime_filetrans(initrc_t, getty_runtime_t, dir, "issue.d")
++files_runtime_filetrans(initrc_t, getty_runtime_t, file, "issue")
++
++# d /var/lib/systemd/ephemeral-trees (systemd.conf):
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="ephemeral-trees"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:init_var_lib_t:s0 tclass=dir
++#
++optional_policy(`
++	systemd_tmpfilesd_managed(init_var_lib_t)
++')
 diff --git a/policy/modules/system/iptables.te b/policy/modules/system/iptables.te
 index 73f3810..dacf396 100644
 --- a/policy/modules/system/iptables.te
@@ -926,7 +1186,7 @@ index 5d3c5a4..84dac3f 100644
  
  allow ldconfig_t ld_so_cache_t:file manage_file_perms;
 diff --git a/policy/modules/system/locallogin.te b/policy/modules/system/locallogin.te
-index 4272ab0..5860245 100644
+index 4272ab0..d9d87d9 100644
 --- a/policy/modules/system/locallogin.te
 +++ b/policy/modules/system/locallogin.te
 @@ -34,7 +34,14 @@ role system_r types sulogin_t;
@@ -945,6 +1205,65 @@ index 4272ab0..5860245 100644
  allow local_login_t self:fd use;
  allow local_login_t self:fifo_file rw_fifo_file_perms;
  allow local_login_t self:sock_file read_sock_file_perms;
+@@ -324,3 +331,21 @@ ifdef(`distro_gentoo',`
+ 		cgmanager_stream_connect(local_login_t)
+ 	')
+ ')
++
++########################################
++#
++# FLATCAR:
++#
++# pam_keyinit looks at the session keyring login inherited from PID1, and
++# pam_systemd registers the session over logind's varlink socket:
++#
++# avc:  denied  { search } for comm="login"
++#   scontext=system_u:system_r:local_login_t:s0 tcontext=system_u:system_r:init_t:s0 tclass=key
++# avc:  denied  { write } for comm="login" name="io.systemd.Login"
++#   scontext=system_u:system_r:local_login_t:s0 tcontext=system_u:object_r:init_runtime_t:s0 tclass=sock_file
++#
++init_search_keys(local_login_t)
++
++optional_policy(`
++	systemd_stream_connect_logind(local_login_t)
++')
+diff --git a/policy/modules/system/logging.te b/policy/modules/system/logging.te
+index 83e9e98..76dc6c4 100644
+--- a/policy/modules/system/logging.te
++++ b/policy/modules/system/logging.te
+@@ -673,3 +673,32 @@ ifdef(`distro_gentoo',`
+ 
+ 	files_rw_var_lib_dirs(syslogd_t)
+ ')
++
++########################################
++#
++# FLATCAR:
++#
++# journald looks into its credentials directory, a per-unit tmpfs:
++#
++# avc:  denied  { search } for comm="systemd-journal" name="credentials"
++#   scontext=system_u:system_r:syslogd_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=dir
++#
++fs_search_tmpfs(syslogd_t)
++
++# Optional memory pressure watch on a cgroup_t memory.pressure, see the note
++# in systemd.te:
++#
++# avc:  denied  { getattr } for comm="systemd-journal"
++#   path="/sys/fs/cgroup/system.slice/systemd-journald.service/memory.pressure"
++#   scontext=system_u:system_r:syslogd_t:s0 tcontext=system_u:object_r:cgroup_t:s0 tclass=file
++#
++fs_dontaudit_rw_cgroup_files(syslogd_t)
++
++# d /var/log/audit (audit's tmpfiles.d):
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="audit"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:auditd_log_t:s0 tclass=dir
++#
++optional_policy(`
++	systemd_tmpfilesd_managed(auditd_log_t)
++')
 diff --git a/policy/modules/system/lvm.te b/policy/modules/system/lvm.te
 index 853a4c5..ecdd22c 100644
 --- a/policy/modules/system/lvm.te
@@ -987,6 +1306,24 @@ index 853a4c5..ecdd22c 100644
  optional_policy(`
  	udev_read_runtime_files(lvm_t)
  ')
+diff --git a/policy/modules/system/modutils.fc b/policy/modules/system/modutils.fc
+index 88b3055..4e177da 100644
+--- a/policy/modules/system/modutils.fc
++++ b/policy/modules/system/modutils.fc
+@@ -37,3 +37,13 @@ ifdef(`distro_gentoo',`
+ /usr/sbin/modules-update	--	gen_context(system_u:object_r:kmod_exec_t,s0)
+ /usr/sbin/rmmod.*		--	gen_context(system_u:object_r:kmod_exec_t,s0)
+ /usr/sbin/update-modules	--	gen_context(system_u:object_r:kmod_exec_t,s0)
++#
++# FLATCAR:
++#
++# Created in the initrd before the policy is loaded; PID1's relabel of /run
++# needs a file context to fix it:
++#
++# avc:  denied  { read } for comm="systemd-modules" name="modprobe.d"
++#   scontext=system_u:system_r:systemd_modules_load_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=dir
++#
++/run/modprobe\.d(/.*)?		gen_context(system_u:object_r:modules_conf_t,s0)
 diff --git a/policy/modules/system/selinuxutil.te b/policy/modules/system/selinuxutil.te
 index 37f6d6d..0250129 100644
 --- a/policy/modules/system/selinuxutil.te
@@ -1024,8 +1361,69 @@ index 37f6d6d..0250129 100644
 +files_dontaudit_search_all_dirs(semanage_t)
 +fs_dontaudit_getattr_all_fs(semanage_t)
 +kernel_dontaudit_search_unlabeled(semanage_t)
+diff --git a/policy/modules/system/systemd.fc b/policy/modules/system/systemd.fc
+index de0e056..0108d11 100644
+--- a/policy/modules/system/systemd.fc
++++ b/policy/modules/system/systemd.fc
+@@ -131,6 +131,20 @@ HOME_ROOT/.+\.home	--	gen_context(system_u:object_r:systemd_homed_storage_t,s0)
+ /run/systemd/netif(/.*)?	gen_context(system_u:object_r:systemd_networkd_runtime_t,s0)
+ /run/systemd/nsresource(/.*)?	gen_context(system_u:object_r:systemd_nsresourced_runtime_t,s0)
+ /run/systemd/io\.systemd\.NamespaceResource	-s	gen_context(system_u:object_r:systemd_nsresourced_runtime_t,s0)
++#
++# FLATCAR:
++#
++# Socket-activated varlink endpoints. PID1 labels the socket file it binds by
++# file_contexts (mac_selinux_bind), so without these they end up init_runtime_t
++# and pam_systemd (sshd, login) or resolved cannot reach them:
++#
++# avc:  denied  { write } for comm="login" name="io.systemd.Login"
++#   scontext=system_u:system_r:local_login_t:s0 tcontext=system_u:object_r:init_runtime_t:s0 tclass=sock_file
++# avc:  denied  { connectto } for comm="systemd-resolve" path="/run/systemd/resolve.hook/io.systemd.Network"
++#   scontext=system_u:system_r:systemd_resolved_t:s0 tcontext=system_u:system_r:systemd_networkd_t:s0 tclass=unix_stream_socket
++#
++/run/systemd/io\.systemd\.Login	-s	gen_context(system_u:object_r:systemd_logind_runtime_t,s0)
++/run/systemd/resolve\.hook(/.*)?	gen_context(system_u:object_r:systemd_networkd_runtime_t,s0)
+ 
+ ifdef(`init_systemd',`
+ /run/tmpfiles\.d	-d	gen_context(system_u:object_r:systemd_tmpfiles_conf_t,s0)
+diff --git a/policy/modules/system/systemd.if b/policy/modules/system/systemd.if
+index 809fde4..1b9cfb8 100644
+--- a/policy/modules/system/systemd.if
++++ b/policy/modules/system/systemd.if
+@@ -1799,6 +1799,31 @@ interface(`systemd_manage_userdb_runtime_sock_files', `
+ 	manage_sock_files_pattern($1, systemd_userdbd_runtime_t, systemd_userdbd_runtime_t)
+ ')
+ 
++########################################
++## <summary>
++##	Connect to systemd-logind over its varlink socket
++##	/run/systemd/io.systemd.Login (pam_systemd).
++## </summary>
++## <param name="domain">
++##	<summary>
++##	Domain allowed access.
++##	</summary>
++## </param>
++#
++interface(`systemd_stream_connect_logind',`
++	gen_require(`
++		type systemd_logind_t, systemd_logind_runtime_t;
++	')
++
++	init_search_runtime($1)
++	allow $1 systemd_logind_runtime_t:sock_file write_sock_file_perms;
++	allow $1 systemd_logind_t:unix_stream_socket connectto;
++	# CreateSession passes the caller as a pidfd and identifies it by its
++	# pidfs inode, which needs fstatfs() on pidfs (fs_t). Denied, the call
++	# fails with EACCES and pam_systemd does not fall back to D-Bus.
++	fs_getattr_xattr_fs($1)
++')
++
+ ########################################
+ ## <summary>
+ ##  Connect to /run/systemd/userdb/io.systemd.DynamicUser .
 diff --git a/policy/modules/system/systemd.te b/policy/modules/system/systemd.te
-index 99e22c4..a641ab3 100644
+index 99e22c4..bd5f57b 100644
 --- a/policy/modules/system/systemd.te
 +++ b/policy/modules/system/systemd.te
 @@ -1397,6 +1397,24 @@ fs_getattr_cgroup(systemd_machine_id_setup_t)
@@ -1053,8 +1451,213 @@ index 99e22c4..a641ab3 100644
  fs_unmount_tmpfs(systemd_machine_id_setup_t)
  
  kernel_dontaudit_getattr_proc(systemd_machine_id_setup_t)
+@@ -2552,3 +2570,204 @@ optional_policy(`
+ optional_policy(`
+ 	userdom_delete_all_user_runtime_named_sockets(systemd_user_runtime_dir_t)
+ ')
++
++########################################
++#
++# FLATCAR: host services on a plain boot
++#
++
++gen_require(`
++	type init_runtime_t, mnt_t, root_t, security_t;
++')
++
++# systemd-tmpfiles checks every configured path for autofs before acting on it
++# ("Failed to determine whether '/etc/shadow' is below autofs"). Z /etc/shadow
++# and /etc/gshadow (baselayout) then only compare the label, L /bin and /sbin
++# the link target:
++#
++# avc:  denied  { getattr } for comm="systemd-tmpfile" path="/etc/shadow"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:shadow_t:s0 tclass=file
++# avc:  denied  { getattr } for comm="systemd-tmpfile" path="/bin"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:bin_t:s0 tclass=lnk_file
++#
++auth_getattr_shadow(systemd_tmpfiles_t)
++corecmd_search_bin(systemd_tmpfiles_t)
++
++# L? /run/systemd/io.systemd.MountFileSystem (systemd-nspawn.conf) looks at
++# the socket PID1 created there:
++#
++# avc:  denied  { getattr } for comm="systemd-tmpfile" path="/run/systemd/io.systemd.MountFileSystem"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:init_runtime_t:s0 tclass=sock_file
++#
++allow systemd_tmpfiles_t init_runtime_t:sock_file getattr;
++
++# Same for L /run/varlink/registry/io.systemd.Journal (20-systemd-varlink.conf):
++#
++# avc:  denied  { getattr } for comm="systemd-tmpfile" path="/run/systemd/journal/io.systemd.journal"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:syslogd_runtime_t:s0 tclass=sock_file
++#
++gen_require(`
++	type syslogd_runtime_t;
++')
++allow systemd_tmpfiles_t syslogd_runtime_t:sock_file getattr;
++
++# tpm2-tss ships z- lines that make the IMA measurement logs readable for the
++# tss group. They live on securityfs, which refpolicy labels security_t:
++#
++# avc:  denied  { read } for comm="systemd-tmpfile" name="ima"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:security_t:s0 tclass=lnk_file
++# avc:  denied  { setattr } for comm="systemd-tmpfile" name="ascii_runtime_measurements_sha1"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:security_t:s0 tclass=file
++#
++# avc:  denied  { setattr } for comm="systemd-tmpfile" name="binary_runtime_measurements"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:security_t:s0 tclass=lnk_file
++#
++allow systemd_tmpfiles_t security_t:lnk_file { read_lnk_file_perms setattr };
++allow systemd_tmpfiles_t security_t:file { getattr setattr };
++
++# C lines copy their defaults from /usr (trousers' system.data), and the user
++# tmpfiles.d in /usr/share is parsed as well:
++#
++# avc:  denied  { read } for comm="systemd-tmpfile" name="system.data"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:usr_t:s0 tclass=file
++#
++files_read_usr_files(systemd_tmpfiles_t)
++
++# The root filesystem starts empty; q /srv (home.conf) creates /srv in it:
++#
++# avc:  denied  { write } for comm="systemd-tmpfile" name="/" dev="vda9"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:root_t:s0 tclass=dir
++#
++allow systemd_tmpfiles_t root_t:dir add_entry_dir_perms;
++
++# /media is a tmpfs mount (media.mount); d /media gives its root the mnt_t
++# label file_contexts asks for ("Unable to fix SELinux security context of
++# /media"):
++#
++# avc:  denied  { relabelto } for comm="systemd-tmpfile" name="/"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:mnt_t:s0 tclass=dir
++#
++allow systemd_tmpfiles_t mnt_t:dir relabelto;
++
++# L /run/systemd/network/resolv.conf (systemd-resolv.conf):
++#
++# avc:  denied  { create } for comm="systemd-tmpfile" name="resolv.conf"
++#   scontext=system_u:system_r:systemd_tmpfiles_t:s0 tcontext=system_u:object_r:systemd_networkd_runtime_t:s0 tclass=lnk_file
++#
++systemd_tmpfilesd_managed(systemd_networkd_runtime_t)
++
++# ibft-rule-generator writes udev rules for iBFT NICs to /run/udev/rules.d:
++#
++# avc:  denied  { write } for comm="mkdir" name="udev"
++#   scontext=system_u:system_r:systemd_generator_t:s0 tcontext=system_u:object_r:udev_runtime_t:s0 tclass=dir
++#
++udev_create_rules_dirs(systemd_generator_t)
++udev_pid_filetrans_rules(systemd_generator_t, dir, "rules.d")
++udev_manage_rules_files(systemd_generator_t)
++
++# systemd-hwdb update logs to the journal or to kmsg and checks whether it
++# runs in the initial PID namespace:
++#
++# avc:  denied  { create } for comm="systemd-hwdb"
++#   scontext=system_u:system_r:systemd_hw_t:s0 tcontext=system_u:system_r:systemd_hw_t:s0 tclass=unix_dgram_socket
++# avc:  denied  { write } for comm="systemd-hwdb" name="kmsg"
++#   scontext=system_u:system_r:systemd_hw_t:s0 tcontext=system_u:object_r:kmsg_device_t:s0 tclass=chr_file
++# avc:  denied  { getattr } for comm="systemd-hwdb" path="pid:[4026531836]"
++#   scontext=system_u:system_r:systemd_hw_t:s0 tcontext=system_u:object_r:nsfs_t:s0 tclass=file
++#
++logging_send_syslog_msg(systemd_hw_t)
++dev_write_kmsg(systemd_hw_t)
++fs_getattr_nsfs_files(systemd_hw_t)
++
++# linkat() of the new hwdb.bin checks CAP_DAC_OVERRIDE first; the call
++# succeeds without it (audit SYSCALL linkat exit=0), so this is only noise:
++#
++# avc:  denied  { dac_override } for comm="systemd-hwdb" capability=1
++#   scontext=system_u:system_r:systemd_hw_t:s0 tcontext=system_u:system_r:systemd_hw_t:s0 tclass=capability
++#
++dontaudit systemd_hw_t self:capability dac_override;
++
++# Its journal client tries SO_SNDBUFFORCE and falls back to SO_SNDBUF:
++#
++# avc:  denied  { net_admin } for comm="systemd-hwdb" capability=12
++#   scontext=system_u:system_r:systemd_hw_t:s0 tcontext=system_u:system_r:systemd_hw_t:s0 tclass=capability
++#
++dontaudit systemd_hw_t self:capability net_admin;
++
++# systemd-modules-load sizes its worker pool from the cgroup's cpuset:
++#
++# avc:  denied  { read } for comm="systemd-modules" name="cpuset.cpus.effective"
++#   scontext=system_u:system_r:systemd_modules_load_t:s0 tcontext=system_u:object_r:cgroup_t:s0 tclass=file
++#
++fs_read_cgroup_files(systemd_modules_load_t)
++
++# libmount in networkd consults /run/mount/utab:
++#
++# avc:  denied  { search } for comm="systemd-network" name="mount"
++#   scontext=system_u:system_r:systemd_networkd_t:s0 tcontext=system_u:object_r:mount_runtime_t:s0 tclass=dir
++#
++mount_read_runtime_files(systemd_networkd_t)
++
++# resolved asks networkd over the socket-activated resolve hook
++# (/run/systemd/resolve.hook/io.systemd.Network, labelled in systemd.fc):
++#
++# avc:  denied  { connectto } for comm="systemd-resolve" path="/run/systemd/resolve.hook/io.systemd.Network"
++#   scontext=system_u:system_r:systemd_resolved_t:s0 tcontext=system_u:system_r:systemd_networkd_t:s0 tclass=unix_stream_socket
++#
++init_named_socket_activation(systemd_networkd_t, systemd_networkd_runtime_t)
++systemd_stream_connect_networkd(systemd_resolved_t)
++
++# nsresourced checks that a pidfd is on pidfs (fstatfs; pidfs is fs_t), like
++# machine-id-setup above:
++#
++# avc:  denied  { getattr } for comm="(sd-worker)" name="/" dev="pidfs"
++#   scontext=system_u:system_r:systemd_nsresourced_t:s0 tcontext=system_u:object_r:fs_t:s0 tclass=filesystem
++#
++fs_getattr_xattr_fs(systemd_nsresourced_t)
++
++# At startup nsresourced makes an open() that the kernel gates on
++# perfmon_capable(); it fails with EACCES and the service carries on. Its BPF
++# part, the only user of those privileges, is compiled out of Flatcar's
++# systemd ("Not setting up BPF subsystem"):
++#
++# avc:  denied  { perfmon } for comm="systemd-nsresou" capability=38
++#   scontext=system_u:system_r:systemd_nsresourced_t:s0 tcontext=system_u:system_r:systemd_nsresourced_t:s0 tclass=capability2
++# avc:  denied  { sys_admin } for comm="systemd-nsresou" capability=21
++#   scontext=system_u:system_r:systemd_nsresourced_t:s0 tcontext=system_u:system_r:systemd_nsresourced_t:s0 tclass=capability
++#
++dontaudit systemd_nsresourced_t self:capability sys_admin;
++dontaudit systemd_nsresourced_t self:capability2 perfmon;
++
++# sd-event's optional memory pressure watch stats $MEMORY_PRESSURE_WATCH, the
++# unit's memory.pressure. refpolicy expects memory_pressure_t there, but
++# systemd never labels it and kernfs applies type transitions only below an
++# xattr-labelled directory (tested: a named transition does not take), so it
++# is cgroup_t. Write access to every cgroup file is too much for an optional
++# watch; these daemons go on without it, as they did before:
++#
++# avc:  denied  { getattr } for comm="systemd-resolve"
++#   path="/sys/fs/cgroup/system.slice/systemd-resolved.service/memory.pressure"
++#   scontext=system_u:system_r:systemd_resolved_t:s0 tcontext=system_u:object_r:cgroup_t:s0 tclass=file
++# (same for systemd_userdbd_t, systemd_nsresourced_t; syslogd_t in logging.te)
++#
++fs_dontaudit_rw_cgroup_files(systemd_resolved_t)
++fs_dontaudit_rw_cgroup_files(systemd_userdbd_t)
++fs_dontaudit_rw_cgroup_files(systemd_nsresourced_t)
++
++# When user@.service stops, systemd-user-runtime-dir empties /run/user/UID.
++# refpolicy lets it delete user_tmp_t dirs, files, pipes and sockets there but
++# not symlinks, such as the varlink registry links the user's tmpfiles creates
++# (user_tmp_t, by the userdom transition for unconfined_t):
++#
++# avc:  denied  { unlink } for comm="systemd-user-ru" name="io.systemd.Manager"
++#   scontext=system_u:system_r:systemd_user_runtime_dir_t:s0 tcontext=unconfined_u:object_r:user_tmp_t:s0 tclass=lnk_file
++#
++userdom_delete_user_tmp_symlinks(systemd_user_runtime_dir_t)
++
++# networkd serializes its state into a memfd for the fd store when it stops.
++# memfds get the tmpfs default type, tmpfs_t (udevd's in udev.te likewise):
++#
++# avc:  denied  { write } for comm="systemd-network" path="memfd:serialization (deleted)"
++#   scontext=system_u:system_r:systemd_networkd_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=file
++#
++fs_rw_tmpfs_files(systemd_networkd_t)
 diff --git a/policy/modules/system/udev.te b/policy/modules/system/udev.te
-index e99a72a..0320e13 100644
+index e99a72a..ef37c2a 100644
 --- a/policy/modules/system/udev.te
 +++ b/policy/modules/system/udev.te
 @@ -52,6 +52,29 @@ allow udev_t self:unix_stream_socket { accept listen };
@@ -1087,6 +1690,39 @@ index e99a72a..0320e13 100644
  allow udev_t self:netlink_generic_socket create_socket_perms;
  allow udev_t self:rawip_socket create_socket_perms;
  # rdma_rename
+@@ -477,3 +500,32 @@ seutil_read_file_contexts(udevadm_t)
+ storage_getattr_fixed_disk_dev(udevadm_t)
+ 
+ userdom_use_user_terminals(udevadm_t)
++
++########################################
++#
++# FLATCAR:
++#
++# 90-issuegen.rules runs issuegen for each new NIC, which writes the address
++# line agetty shows to /run/issue.d (see init.te for the unit side):
++#
++# avc:  denied  { create } for comm="mkdir" name="issue.d"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=dir
++# avc:  denied  { create } for comm="issuegen" name="issue"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:object_r:var_run_t:s0 tclass=file
++#
++gen_require(`
++	type getty_runtime_t;
++')
++files_runtime_filetrans(udev_t, getty_runtime_t, dir, "issue.d")
++files_runtime_filetrans(udev_t, getty_runtime_t, file, "issue")
++manage_dirs_pattern(udev_t, getty_runtime_t, getty_runtime_t)
++manage_files_pattern(udev_t, getty_runtime_t, getty_runtime_t)
++
++# udevd keeps its state in a memfd in the fd store (FileDescriptorStorePreserve),
++# so the real root's udevd gets the one the initrd's udevd created before the
++# policy was loaded, which is tmpfs_t, like the uevent socket above:
++#
++# avc:  denied  { read write } for comm="systemd-udevd" path="memfd:systemd-udevd (deleted)"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:object_r:tmpfs_t:s0 tclass=file
++#
++fs_rw_tmpfs_files(udev_t)
 diff --git a/policy/modules/system/unconfined.if b/policy/modules/system/unconfined.if
 index 6c48561..4c70d56 100644
 --- a/policy/modules/system/unconfined.if
