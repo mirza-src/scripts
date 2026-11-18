@@ -6,19 +6,50 @@ Subject: [PATCH] Flatcar modifications
 Signed-off-by: Mathieu Tortuyaux <mtortuyaux@microsoft.com>
 Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
 ---
- policy/modules/admin/netutils.te        |  20 +++
- policy/modules/kernel/corenetwork.if.in |  26 ++++
+ config/file_contexts.subs_dist          |  14 ++
+ policy/modules/admin/netutils.te        |  20 ++
+ policy/modules/kernel/corecommands.fc   |  10 +
+ policy/modules/kernel/corenetwork.if.in |  26 +++
  policy/modules/kernel/corenetwork.te.in |  12 +-
- policy/modules/kernel/files.if          |  45 ++++++
- policy/modules/kernel/kernel.te         | 125 +++++++++++++++++
+ policy/modules/kernel/files.fc          |   9 +
+ policy/modules/kernel/files.if          |  45 ++++
+ policy/modules/kernel/filesystem.te     |  10 +
+ policy/modules/kernel/kernel.te         | 125 +++++++++++
  policy/modules/services/container.fc    |   6 +
- policy/modules/services/container.te    | 178 +++++++++++++++++++++++-
- policy/modules/system/init.te           |   8 ++
+ policy/modules/services/container.te    | 275 +++++++++++++++++++++++-
+ policy/modules/services/ssh.te          |  13 +-
+ policy/modules/system/init.te           |  22 ++
+ policy/modules/system/libraries.te      |  11 +
  policy/modules/system/locallogin.te     |   9 +-
- 9 files changed, 426 insertions(+), 3 deletions(-)
+ policy/modules/system/lvm.te            |  17 ++
+ policy/modules/system/systemd.te        |  18 ++
+ policy/modules/system/udev.te           |  18 ++
+ 18 files changed, 656 insertions(+), 4 deletions(-)
 
+diff --git a/config/file_contexts.subs_dist b/config/file_contexts.subs_dist
+index ecce48a..681e897 100644
+--- a/config/file_contexts.subs_dist
++++ b/config/file_contexts.subs_dist
+@@ -34,3 +34,17 @@
+ # not for refpolicy intern, but for /var/run using applications,
+ # like systemd tmpfiles or systemd socket configurations
+ /var/run /run
++
++# FLATCAR:
++#
++# Flatcar keeps /etc content in /usr: finish_image copies the labelled /etc
++# to /usr/share/flatcar/etc, and /usr/share/baselayout holds passwd, shadow,
++# nsswitch.conf and friends that /etc symlinks to or nss-altfiles reads.
++# They need /etc labels, otherwise every NSS lookup and password check reads
++# a usr_t file. Only one alias applies per path and libselinux tries them
++# last line first, so the /etc/systemd aliases above are repeated after the
++# generic line.
++/usr/share/flatcar/etc /etc
++/usr/share/baselayout /etc
++/usr/share/flatcar/etc/systemd/system /usr/lib/systemd/system
++/usr/share/flatcar/etc/systemd/user /usr/lib/systemd/user
 diff --git a/policy/modules/admin/netutils.te b/policy/modules/admin/netutils.te
-index 286cae13b..aae2f8d21 100644
+index 286cae1..aae2f8d 100644
 --- a/policy/modules/admin/netutils.te
 +++ b/policy/modules/admin/netutils.te
 @@ -138,6 +138,16 @@ corenet_raw_sendrecv_generic_if(ping_t)
@@ -55,8 +86,29 @@ index 286cae13b..aae2f8d21 100644
  
  dev_read_rand(traceroute_t)
  dev_read_urand(traceroute_t)
+diff --git a/policy/modules/kernel/corecommands.fc b/policy/modules/kernel/corecommands.fc
+index 9bd47bf..f364050 100644
+--- a/policy/modules/kernel/corecommands.fc
++++ b/policy/modules/kernel/corecommands.fc
+@@ -186,6 +186,16 @@ ifdef(`distro_gentoo',`
+ 
+ /usr/(.*/)?sbin(/.*)?			gen_context(system_u:object_r:bin_t,s0)
+ /usr/lib/(.*/)?sbin(/.*)?		gen_context(system_u:object_r:bin_t,s0)
++#
++# FLATCAR:
++#
++# Flatcar helper programs (issuegen, motdgen, sshd_keygen, extend-filesystems,
++# ...). As lib_t udev cannot run issuegen from its rules:
++#
++# avc:  denied  { execute_no_trans } for comm="(spawn)" path="/usr/lib/flatcar/issuegen"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:object_r:lib_t:s0 tclass=file
++#
++/usr/lib/flatcar/.*		--	gen_context(system_u:object_r:bin_t,s0)
+ 
+ /usr/lib/atril/atrild		--	gen_context(system_u:object_r:bin_t,s0)
+ /usr/lib/at-spi2-core(/.*)?		gen_context(system_u:object_r:bin_t,s0)
 diff --git a/policy/modules/kernel/corenetwork.if.in b/policy/modules/kernel/corenetwork.if.in
-index 1f0ad3df4..6a1cdba0e 100644
+index 1f0ad3d..6a1cdba 100644
 --- a/policy/modules/kernel/corenetwork.if.in
 +++ b/policy/modules/kernel/corenetwork.if.in
 @@ -877,6 +877,32 @@ interface(`corenet_sctp_bind_generic_node',`
@@ -93,7 +145,7 @@ index 1f0ad3df4..6a1cdba0e 100644
  ## <summary>
  ##	Bind TCP sockets to generic nodes.
 diff --git a/policy/modules/kernel/corenetwork.te.in b/policy/modules/kernel/corenetwork.te.in
-index 6902c41f0..afb537ab7 100644
+index 6902c41..afb537a 100644
 --- a/policy/modules/kernel/corenetwork.te.in
 +++ b/policy/modules/kernel/corenetwork.te.in
 @@ -381,7 +381,17 @@ allow corenet_unconfined_type port_type:sctp_socket { name_connect };
@@ -115,11 +167,31 @@ index 6902c41f0..afb537ab7 100644
  
  # Infiniband
  corenet_ib_access_all_pkeys(corenet_unconfined_type)
+diff --git a/policy/modules/kernel/files.fc b/policy/modules/kernel/files.fc
+index aa27e53..5a75573 100644
+--- a/policy/modules/kernel/files.fc
++++ b/policy/modules/kernel/files.fc
+@@ -47,6 +47,15 @@ ifdef(`distro_suse',`
+ /etc			-d	gen_context(system_u:object_r:etc_t,s0)
+ /etc/.*				gen_context(system_u:object_r:etc_t,s0)
+ /etc/\.fstab\.hal\..+	--	gen_context(system_u:object_r:etc_runtime_t,s0)
++#
++# FLATCAR:
++#
++# Metadata systemd-confext puts on top of /etc. The confext is merged in the
++# initrd, before any policy is loaded, so these files live on a tmpfs whose
++# labels cannot be set, and they are mounted read-only. Leave them alone
++# instead of reporting a relabel that can never happen.
++#
++/etc/\.systemd-confext(/.*)?	<<none>>
+ /etc/blkid(/.*)?		gen_context(system_u:object_r:etc_runtime_t,s0)
+ /etc/cmtab		--	gen_context(system_u:object_r:etc_runtime_t,s0)
+ /etc/fstab\.REVOKE	--	gen_context(system_u:object_r:etc_runtime_t,s0)
 diff --git a/policy/modules/kernel/files.if b/policy/modules/kernel/files.if
-index 4039f9677..19d3ecf19 100644
+index 47698fd..710ba58 100644
 --- a/policy/modules/kernel/files.if
 +++ b/policy/modules/kernel/files.if
-@@ -8282,3 +8282,48 @@ interface(`files_relabel_all_pidfiles',`
+@@ -8264,3 +8264,48 @@ interface(`files_relabel_all_pidfiles',`
  	relabel_files_pattern($1, pidfile, pidfile)
  	relabel_lnk_files_pattern($1, pidfile, pidfile)
  ')
@@ -168,8 +240,29 @@ index 4039f9677..19d3ecf19 100644
 +	relabelfrom_blk_files_pattern($1, { file_type -policy_config_t $2 }, { file_type -policy_config_t $2 })
 +	relabelfrom_chr_files_pattern($1, { file_type -policy_config_t $2 }, { file_type -policy_config_t $2 })
 +')
+diff --git a/policy/modules/kernel/filesystem.te b/policy/modules/kernel/filesystem.te
+index 8eec541..64ac348 100644
+--- a/policy/modules/kernel/filesystem.te
++++ b/policy/modules/kernel/filesystem.te
+@@ -333,6 +333,16 @@ fs_noxattr_type(nfs_t)
+ files_mountpoint(nfs_t)
+ genfscon nfs / gen_context(system_u:object_r:nfs_t,s0)
+ genfscon nfs4 / gen_context(system_u:object_r:nfs_t,s0)
++#
++# FLATCAR:
++#
++# QEMU passes the config drive as 9p (mount tag config-2). Unlabelled it cannot
++# be mounted and media-configvirtfs.mount fails. nfs_t as in Fedora:
++#
++# avc:  denied  { mount } for comm="mount" scontext=system_u:system_r:mount_t:s0
++#   tcontext=system_u:object_r:unlabeled_t:s0 tclass=filesystem
++#
++genfscon 9p / gen_context(system_u:object_r:nfs_t,s0)
+ genfscon afs / gen_context(system_u:object_r:nfs_t,s0)
+ genfscon dazukofs / gen_context(system_u:object_r:nfs_t,s0)
+ genfscon coda / gen_context(system_u:object_r:nfs_t,s0)
 diff --git a/policy/modules/kernel/kernel.te b/policy/modules/kernel/kernel.te
-index 023ad56d6..1228cbbfc 100644
+index 9161da0..3fa9c58 100644
 --- a/policy/modules/kernel/kernel.te
 +++ b/policy/modules/kernel/kernel.te
 @@ -388,6 +388,131 @@ files_mounton_default(kernel_t)
@@ -305,11 +398,11 @@ index 023ad56d6..1228cbbfc 100644
  mls_process_write_all_levels(kernel_t)
  mls_file_write_all_levels(kernel_t)
 diff --git a/policy/modules/services/container.fc b/policy/modules/services/container.fc
-index d9e08a6af..0db22d69b 100644
+index 010387a..ba06195 100644
 --- a/policy/modules/services/container.fc
 +++ b/policy/modules/services/container.fc
 @@ -42,6 +42,12 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
- /etc/cdi(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
+ /etc/cni(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
  /etc/docker(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
  /etc/containerd(/.*)?		gen_context(system_u:object_r:container_config_t,s0)
 +#
@@ -322,7 +415,7 @@ index d9e08a6af..0db22d69b 100644
  /run/containers(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
  /run/crun(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
 diff --git a/policy/modules/services/container.te b/policy/modules/services/container.te
-index 84641483d..0da2bd5a3 100644
+index 8464148..7d7e1a7 100644
 --- a/policy/modules/services/container.te
 +++ b/policy/modules/services/container.te
 @@ -84,6 +84,52 @@ gen_tunable(container_use_dri, false)
@@ -387,7 +480,7 @@ index 84641483d..0da2bd5a3 100644
  
  ## <desc>
  ##	<p>
-@@ -1431,3 +1477,133 @@ optional_policy(`
+@@ -1431,3 +1477,230 @@ optional_policy(`
         unconfined_domain_noaudit(spc_user_t)
         domain_ptrace_all_domains(spc_user_t)
  ')
@@ -521,11 +614,132 @@ index 84641483d..0da2bd5a3 100644
 +# or
 +# avc:  denied  { map } for  pid=2516 comm="ping" path="/bin/ping" dev="overlay" ino=221 scontext=system_u:system_r:container_t:s0:c307,c961 tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0
 +allow container_t var_lib_t:file { map };
++
++########################################
++#
++# FLATCAR:
++#
++# containerd, its shims and dockerd have no file context yet and run as
++# initrc_t, while runc is container_engine_exec_t and runs confined as
++# container_engine_t. The directories the daemons create therefore got
++# initrc_t's types instead of the container types file_contexts prescribes,
++# and runc could not use them ("docker run" fails with "runc did not
++# terminate successfully"):
++#
++# avc:  denied  { search } for comm="runc" name="containerd" dev="tmpfs"
++#   scontext=system_u:system_r:container_engine_t:s0
++#   tcontext=system_u:object_r:initrc_runtime_t:s0 tclass=dir
++# avc:  denied  { mounton } for comm="runc:[2:INIT]"
++#   scontext=system_u:system_r:container_engine_t:s0
++#   tcontext=system_u:object_r:var_lib_t:s0 tclass=dir
++# avc:  denied  { execute } for comm="runc:[2:INIT]"
++#   scontext=system_u:system_r:container_engine_t:s0
++#   tcontext=system_u:object_r:var_lib_t:s0 tclass=file
++#
++# Confining the daemons themselves belongs to the container-runtime stage.
++#
++gen_require(`
++	type initrc_t;
++')
++files_runtime_filetrans(initrc_t, container_runtime_t, dir, "containerd")
++files_runtime_filetrans(initrc_t, container_runtime_t, dir, "docker")
++files_var_lib_filetrans(initrc_t, container_var_lib_t, dir, "containerd")
++files_var_lib_filetrans(initrc_t, container_var_lib_t, dir, "docker")
++
++# runc inherits its stdio socket from the shim, the container its fds:
++#
++# avc:  denied  { read write } for comm="runc"
++#   scontext=system_u:system_r:container_engine_t:s0
++#   tcontext=system_u:system_r:initrc_t:s0 tclass=unix_stream_socket
++# avc:  denied  { use } for comm="true"
++#   scontext=system_u:system_r:container_t:s0:c...
++#   tcontext=system_u:system_r:initrc_t:s0 tclass=fd
++#
++init_rw_script_stream_sockets(container_engine_t)
++init_use_script_fds(container_t)
++
++# runc with the systemd cgroup driver creates the container scope over dbus:
++#
++# avc:  denied  { send_msg } for msgtype=method_call
++#   interface=org.freedesktop.systemd1.Manager member=StartTransientUnit
++#   scontext=system_u:system_r:container_engine_t:s0
++#   tcontext=system_u:system_r:init_t:s0 tclass=dbus
++#
++init_dbus_chat(container_engine_t)
++
++# containerd (initrc_t, see above) also creates /etc/cni/net.d and
++# /opt/containerd/{bin,lib} at runtime; give them the file_contexts types
++# instead of the parent's. Found as restorecon mismatches:
++# "Would relabel /etc/cni from etc_t to container_config_t"
++# "Would relabel /opt/containerd/bin from usr_t to bin_t"
++# "Would relabel /opt/containerd/lib from usr_t to lib_t"
++#
++gen_require(`
++	type usr_t, bin_t, lib_t;
++')
++files_etc_filetrans(initrc_t, container_config_t, dir, "cni")
++filetrans_pattern(initrc_t, usr_t, bin_t, dir, "bin")
++filetrans_pattern(initrc_t, usr_t, lib_t, dir, "lib")
++
++# Inside their state directories the daemons create image layers and files
++# that are bind-mounted into containers. Give them the types file_contexts
++# prescribes (the engine domain's names, plus containerd's snapshots and
++# sandboxes), otherwise they inherit container_var_lib_t and no container can
++# run its entrypoint:
++#
++# avc:  denied  { entrypoint } for comm="runc:[2:INIT]" path="/bin/true" dev="overlay"
++#   scontext=system_u:system_r:container_t:s0:c61,c355
++#   tcontext=system_u:object_r:container_var_lib_t:s0 tclass=file
++#
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "snapshots")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "sandboxes")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "overlay2")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, dir, "init")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "config.env")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "hosts")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "hostname")
++filetrans_pattern(initrc_t, container_var_lib_t, container_ro_file_t, file, "resolv.conf")
++filetrans_pattern(initrc_t, container_var_lib_t, container_file_t, dir, "volumes")
++
++# dockerd with the containerd image store mounts the container rootfs without
++# a context= mount label, so files keep the layer's container_ro_file_t. On
++# the unlabelled host the layers were var_lib_t and the rule above
++# ("allow container_t var_lib_t:file { entrypoint ... }") covered this:
++#
++# avc:  denied  { entrypoint } for comm="runc:[2:INIT]" path="/bin/true" dev="overlay"
++#   scontext=system_u:system_r:container_t:s0:c488,c772
++#   tcontext=system_u:object_r:container_ro_file_t:s0 tclass=file
++#
++allow container_t container_ro_file_t:file entrypoint;
+diff --git a/policy/modules/services/ssh.te b/policy/modules/services/ssh.te
+index 1f6f8d9..5bea048 100644
+--- a/policy/modules/services/ssh.te
++++ b/policy/modules/services/ssh.te
+@@ -17,7 +17,18 @@ gen_tunable(allow_ssh_keysign, false)
+ ## Allow ssh logins as sysadm_r:sysadm_t
+ ## </p>
+ ## </desc>
+-gen_tunable(ssh_sysadm_login, false)
++#
++# FLATCAR:
++#
++# Logins are mapped to unconfined_u (seusers __default__), and unconfined_t
++# counts as a privileged user domain, so without this sshd cannot start the
++# session at all:
++#
++# avc:  denied  { transition } for comm="sshd-session" path="/usr/bin/bash"
++#   scontext=system_u:system_r:sshd_t:s0
++#   tcontext=unconfined_u:unconfined_r:unconfined_t:s0 tclass=process
++#
++gen_tunable(ssh_sysadm_login, true)
+ 
+ ## <desc>
+ ## <p>
 diff --git a/policy/modules/system/init.te b/policy/modules/system/init.te
-index 47087add1..ef4e2f767 100644
+index 6c555dc..6e8e9d1 100644
 --- a/policy/modules/system/init.te
 +++ b/policy/modules/system/init.te
-@@ -1772,3 +1772,11 @@ optional_policy(`
+@@ -1763,3 +1763,25 @@ optional_policy(`
  	userdom_dontaudit_write_user_tmp_files(systemprocess)
  	userdom_dontaudit_use_user_terminals(systemprocess)
  ')
@@ -537,8 +751,44 @@ index 47087add1..ef4e2f767 100644
 +#
 +require { type unconfined_t; }
 +allow init_t unconfined_t:file exec_file_perms;
++
++########################################
++#
++# FLATCAR:
++#
++# /var is populated at boot, so services running as initrc_t create
++# directories file_contexts expects with other types. systemd-random-seed
++# creates /var/lib/systemd and the seed in it, update-ssh-keys a lock file in
++# the home directory. Found as restorecon mismatches:
++# "Would relabel /var/lib/systemd/random-seed from var_lib_t to init_var_lib_t"
++# "Would relabel /home/core/.authorized_keys.d.lock from user_home_dir_t to user_home_t"
++#
++files_var_lib_filetrans(initrc_t, init_var_lib_t, dir, "systemd")
++userdom_user_home_dir_filetrans_user_home_content(initrc_t, file)
+diff --git a/policy/modules/system/libraries.te b/policy/modules/system/libraries.te
+index 5d3c5a4..84dac3f 100644
+--- a/policy/modules/system/libraries.te
++++ b/policy/modules/system/libraries.te
+@@ -60,6 +60,17 @@ optional_policy(`
+ allow ldconfig_t self:capability { dac_override sys_chroot };
+ 
+ manage_files_pattern(ldconfig_t, ldconfig_cache_t, ldconfig_cache_t)
++#
++# FLATCAR:
++#
++# /var is populated at boot, so /var/cache/ldconfig does not exist until
++# ldconfig.service creates it, and it then inherits var_t from /var/cache.
++# Same rules as Fedora. Found as a restorecon mismatch in permissive mode:
++# "Would relabel /var/cache/ldconfig from system_u:object_r:var_t:s0 to
++#  system_u:object_r:ldconfig_cache_t:s0"
++#
++manage_dirs_pattern(ldconfig_t, ldconfig_cache_t, ldconfig_cache_t)
++files_var_filetrans(ldconfig_t, ldconfig_cache_t, dir, "ldconfig")
+ allow ldconfig_t ldconfig_cache_t:file map;
+ 
+ allow ldconfig_t ld_so_cache_t:file manage_file_perms;
 diff --git a/policy/modules/system/locallogin.te b/policy/modules/system/locallogin.te
-index 4272ab00f..586024507 100644
+index 4272ab0..5860245 100644
 --- a/policy/modules/system/locallogin.te
 +++ b/policy/modules/system/locallogin.te
 @@ -34,7 +34,14 @@ role system_r types sulogin_t;
@@ -557,6 +807,92 @@ index 4272ab00f..586024507 100644
  allow local_login_t self:fd use;
  allow local_login_t self:fifo_file rw_fifo_file_perms;
  allow local_login_t self:sock_file read_sock_file_perms;
+diff --git a/policy/modules/system/lvm.te b/policy/modules/system/lvm.te
+index 853a4c5..405626d 100644
+--- a/policy/modules/system/lvm.te
++++ b/policy/modules/system/lvm.te
+@@ -279,6 +279,23 @@ optional_policy(`
+ 	systemd_rw_homework_semaphores(lvm_t)
+ ')
+ 
++#
++# FLATCAR:
++#
++# systemd-confext and systemd-sysext run as initrc_t and set up dm-verity
++# through libcryptsetup, which waits on a udev cookie semaphore that
++# "dmsetup udevcomplete" (lvm_t, from the udev rules) must release. Without
++# this the merge waits forever and sysinit.target is never reached:
++#
++# avc:  denied  { associate } for comm="dmsetup" ipc_key=223154575
++#   scontext=system_u:system_r:lvm_t:s0 tcontext=system_u:system_r:initrc_t:s0 tclass=sem
++# (permissive also logs read unix_read unix_write write on the same semaphore)
++#
++gen_require(`
++	type initrc_t;
++')
++allow lvm_t initrc_t:sem rw_sem_perms;
++
+ optional_policy(`
+ 	udev_read_runtime_files(lvm_t)
+ ')
+diff --git a/policy/modules/system/systemd.te b/policy/modules/system/systemd.te
+index 99e22c4..a641ab3 100644
+--- a/policy/modules/system/systemd.te
++++ b/policy/modules/system/systemd.te
+@@ -1397,6 +1397,24 @@ fs_getattr_cgroup(systemd_machine_id_setup_t)
+ fs_search_cgroup_dirs(systemd_machine_id_setup_t)
+ fs_getattr_tmpfs(systemd_machine_id_setup_t)
+ fs_read_nsfs_files(systemd_machine_id_setup_t)
++#
++# FLATCAR:
++#
++# systemd-machine-id-commit checks whether it runs in the initial namespaces
++# via fstatfs() on pidfs (labelled fs_t by fs_use_task) and nsfs and inspects
++# its capabilities. Without this it fails and the system ends up degraded:
++# "Failed to switch back to initial mount namespace: Permission denied"
++#
++# avc:  denied  { getattr } for comm="systemd-machine" scontext=...:systemd_machine_id_setup_t:s0
++#   tcontext=system_u:object_r:fs_t:s0 tclass=filesystem
++# avc:  denied  { getattr } for comm="systemd-machine" scontext=...:systemd_machine_id_setup_t:s0
++#   tcontext=system_u:object_r:nsfs_t:s0 tclass=filesystem
++# avc:  denied  { getcap } for comm="systemd-machine" scontext=...:systemd_machine_id_setup_t:s0
++#   tcontext=...:systemd_machine_id_setup_t:s0 tclass=process
++#
++fs_getattr_xattr_fs(systemd_machine_id_setup_t)
++fs_getattr_nsfs(systemd_machine_id_setup_t)
++allow systemd_machine_id_setup_t self:process getcap;
+ fs_unmount_tmpfs(systemd_machine_id_setup_t)
+ 
+ kernel_dontaudit_getattr_proc(systemd_machine_id_setup_t)
+diff --git a/policy/modules/system/udev.te b/policy/modules/system/udev.te
+index e99a72a..6bca5e4 100644
+--- a/policy/modules/system/udev.te
++++ b/policy/modules/system/udev.te
+@@ -52,6 +52,24 @@ allow udev_t self:unix_stream_socket { accept listen };
+ allow udev_t self:unix_dgram_socket sendto;
+ allow udev_t self:unix_stream_socket connectto;
+ allow udev_t self:netlink_kobject_uevent_socket create_socket_perms;
++#
++# FLATCAR:
++#
++# systemd-udevd-kernel.socket is opened by systemd in the initrd and kept
++# across switch-root (IgnoreOnIsolate=yes) so no uevent is lost. It was created
++# before the policy was loaded and is therefore kernel_t. Without access udevd
++# discards it, the coldplug uevents queued on it are lost and no device (disk
++# by-label, ttyS0, network) ever shows up:
++#
++# avc:  denied  { read write } for comm="systemd-udevd" path="socket:[2109]"
++#   scontext=system_u:system_r:udev_t:s0 tcontext=system_u:system_r:kernel_t:s0
++#   tclass=netlink_kobject_uevent_socket
++# avc:  denied  { getattr } for comm="systemd-udevd" (same, permissive boot)
++#
++gen_require(`
++	type kernel_t;
++')
++allow udev_t kernel_t:netlink_kobject_uevent_socket { getattr read write };
+ allow udev_t self:netlink_generic_socket create_socket_perms;
+ allow udev_t self:rawip_socket create_socket_perms;
+ # rdma_rename
 -- 
-2.55.0
+2.51.0
 
