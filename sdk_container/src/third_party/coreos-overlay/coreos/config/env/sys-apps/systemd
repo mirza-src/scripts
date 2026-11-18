@@ -123,6 +123,23 @@ L   /run/systemd/network/resolv.conf    -   -   -   -   ../resolve/resolv.conf
 EOF
     )
 
+    (
+        insopts -m 0644
+        insinto /usr/lib/systemd/system/systemd-sysext.service.d
+        # Extensions are merged by this service after switch-root
+        # (not in the initrd) so that the merged /usr is labelled
+        # for SELinux. The boot transaction is computed before that,
+        # so start jobs needing units from extensions were dropped
+        # from it: a user unit with Requires=containerd.service, or
+        # a .wants/ symlink shipped in an extension. Enqueue the
+        # targets that are still starting again, now that the
+        # units exist.
+        newins - 10-flatcar-requeue-targets.conf <<'EOF'
+[Service]
+ExecStartPost=/bin/sh -c "systemctl list-jobs --no-legend | awk '$3 == \"start\" && $2 ~ /\\.target$/ { print $2 }' | xargs -r systemctl start --no-block"
+EOF
+    )
+
     # Don't set any extra environment variables by default.
     rm "${ED}/usr/lib/environment.d/99-environment.conf" || die
 
@@ -190,6 +207,14 @@ EOF
 [Unit]
 Description=Create System Files and Directories After Booting
 Documentation=man:tmpfiles.d(5) man:systemd-tmpfiles(8)
+# systemd-sysext.service (Before=sysinit.target) waits for this restart
+# when it merges at boot. With the default dependencies (After=
+# sysinit.target) that is a deadlock that stalls the boot until the job
+# times out. Same ordering as systemd-tmpfiles-setup.service instead.
+DefaultDependencies=no
+After=local-fs.target systemd-sysusers.service systemd-journald.service
+Conflicts=shutdown.target initrd-switch-root.target
+Before=shutdown.target initrd-switch-root.target
 
 [Service]
 Type=oneshot
