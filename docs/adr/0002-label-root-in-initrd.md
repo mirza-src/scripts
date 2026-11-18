@@ -1,0 +1,3 @@
+# Label the root filesystem in the initrd
+
+The root partition ships empty and is populated in the initrd before any SELinux policy is loaded. We relabel `/sysroot` (excluding `/usr`, which is labelled at image build) with `setfiles` in the initrd before switch-root, and let Ignition label the files it writes, as Fedora CoreOS does. A unit in the real root running `restorecon` after policy load was rejected: every process started before it sees wrong labels, which breaks in enforcing mode. The cost is carrying changes to `flatcar/bootengine` (local clone for now). The relabel triggers on "root filesystem not yet labelled", not "first boot", so machines updated from older releases are covered by the same path.
