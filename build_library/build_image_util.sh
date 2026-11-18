@@ -709,6 +709,10 @@ EOF
     # setfiles/restorecon -D runs skip directories whose upper layer changed.
     sudo setfiles -v -r "${real_root_fs_dir}" -c "${real_root_fs_dir}"/etc/selinux/mcs/policy/policy.* "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"
     sudo setfiles -v -r "${real_root_fs_dir}" -c "${real_root_fs_dir}"/etc/selinux/mcs/policy/policy.* "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"/usr
+    # The OEM partition is its own filesystem too, and nothing at boot labels it.
+    if mountpoint -q "${real_root_fs_dir}"/oem; then
+      sudo setfiles -v -r "${real_root_fs_dir}" -c "${real_root_fs_dir}"/etc/selinux/mcs/policy/policy.* "${real_root_fs_dir}"/etc/selinux/mcs/contexts/files/file_contexts "${real_root_fs_dir}"/oem
+    fi
   fi
 
   # Temporary hack: set group ownership of /etc/{g,}shadow to the

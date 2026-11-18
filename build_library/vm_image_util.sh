@@ -441,6 +441,18 @@ install_oem_sysext() {
 
     # Copy the OEM-specific grub.cfg.
     sudo install -m0644 "${BUILD_LIBRARY_DIR}/oem/${oem_sysext}/grub.cfg" "${VM_TMP_ROOT}/oem/grub.cfg"
+
+    # Label what was just written, as finish_image does for the rest of the
+    # OEM partition. The image's /etc is empty until boot, so take the policy
+    # from the copy in /usr.
+    local selinux_dir="${VM_TMP_ROOT}/usr/share/flatcar/etc/selinux/mcs"
+    if [[ -f "${selinux_dir}/contexts/files/file_contexts" ]]; then
+        local real_vm_root
+        real_vm_root=$(realpath "${VM_TMP_ROOT}")
+        sudo setfiles -r "${real_vm_root}" -c "${selinux_dir}"/policy/policy.* \
+            "${selinux_dir}/contexts/files/file_contexts" "${real_vm_root}/oem" ||
+            die "Could not label the OEM partition"
+    fi
 }
 
 # Write the vm disk image to the target directory in the proper format
