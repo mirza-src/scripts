@@ -1,0 +1,47 @@
+From: Mirza Esaaf Shuja <mirza@giantswarm.io>
+Subject: [PATCH] daemon/containerd: apply the SELinux mount label to the rootfs
+
+With the containerd image store, rwLayer.Mount() ignored mountLabel, so
+the container rootfs kept the label of the image layers (container_ro_file_t
+on Fedora-style policies), which carries no MCS categories. Containers
+could then only write their rootfs with a policy that lets every container
+write every image layer and every other container's rootfs. Pass the
+label as a context= option on overlay mounts, like the overlay2 graph
+driver and containerd's CRI do.
+
+---
+--- a/daemon/containerd/image_snapshot.go	2026-11-19 01:00:53.328185899 +0100
++++ b/daemon/containerd/image_snapshot.go	2026-11-19 01:00:59.494154361 +0100
+@@ -19,6 +19,7 @@
+ 	"github.com/moby/moby/v2/errdefs"
+ 	"github.com/opencontainers/image-spec/identity"
+ 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
++	"github.com/opencontainers/selinux/go-selinux/label"
+ 	"github.com/pkg/errors"
+ )
+ 
+@@ -152,12 +153,22 @@
+ func (l *rwLayer) Mount(mountLabel string) (string, error) {
+ 	ctx := context.TODO()
+ 
+-	// TODO: Investigate how we can handle mountLabel
+-	_ = mountLabel
+ 	mounts, err := l.mounts(ctx)
+ 	if err != nil {
+ 		return "", err
+ 	}
++	// Give the container rootfs its SELinux mount label, as the graph
++	// drivers and containerd's CRI do. Without it every file shows the
++	// label of the layer it comes from, which carries no MCS categories,
++	// so a container can only write its rootfs if it may write all image
++	// layers and every other container's rootfs.
++	if mountLabel != "" {
++		for i := range mounts {
++			if mounts[i].Type == "overlay" {
++				mounts[i].Options = append(mounts[i].Options, label.FormatMountLabel("", mountLabel))
++			}
++		}
++	}
+ 
+ 	var root string
+ 	if root, err = l.refCountMounter.Mount(mounts, l.id); err != nil {
