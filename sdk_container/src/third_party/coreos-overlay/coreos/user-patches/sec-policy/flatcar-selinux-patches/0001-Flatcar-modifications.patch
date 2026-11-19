@@ -15,11 +15,11 @@ Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
  policy/modules/kernel/files.if          |  45 ++++
  policy/modules/kernel/files.te          |  13 ++
  policy/modules/kernel/filesystem.te     |  10 +
- policy/modules/services/container.fc    |  15 +-
+ policy/modules/services/container.fc    |  55 ++++-
  policy/modules/services/container.if    |   1 +
- policy/modules/services/container.te    | 290 +++++++++++++++++++++++-
+ policy/modules/services/container.te    | 262 +++++++++++++++++++++++-
  policy/modules/services/docker.te       |  56 +++++
- policy/modules/services/kubernetes.te   | 117 +++++++++-
+ policy/modules/services/kubernetes.te   | 117 ++++++++++-
  policy/modules/services/policykit.te    |  13 ++
  policy/modules/services/ssh.te          |  44 +++-
  policy/modules/services/sssd.te         |  17 ++
@@ -36,11 +36,11 @@ Signed-off-by: Krzesimir Nowak <knowak@microsoft.com>
  policy/modules/system/modutils.fc       |  10 +
  policy/modules/system/selinuxutil.te    |  29 +++
  policy/modules/system/systemd.fc        |  14 ++
- policy/modules/system/systemd.if        |  25 ++
- policy/modules/system/systemd.te        | 219 ++++++++++++++++++
+ policy/modules/system/systemd.if        |  25 +++
+ policy/modules/system/systemd.te        | 219 ++++++++++++++++++++
  policy/modules/system/udev.te           |  52 +++++
  policy/modules/system/unconfined.if     |  18 ++
- 34 files changed, 1285 insertions(+), 7 deletions(-)
+ 34 files changed, 1292 insertions(+), 12 deletions(-)
 
 diff --git a/config/file_contexts.subs_dist b/config/file_contexts.subs_dist
 index ecce48a..681e897 100644
@@ -328,7 +328,7 @@ index 8eec541..64ac348 100644
  genfscon dazukofs / gen_context(system_u:object_r:nfs_t,s0)
  genfscon coda / gen_context(system_u:object_r:nfs_t,s0)
 diff --git a/policy/modules/services/container.fc b/policy/modules/services/container.fc
-index 010387a..b413813 100644
+index 010387a..0e9c4c2 100644
 --- a/policy/modules/services/container.fc
 +++ b/policy/modules/services/container.fc
 @@ -42,6 +42,19 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
@@ -351,7 +351,67 @@ index 010387a..b413813 100644
  
  /run/containers(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
  /run/crun(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
-@@ -117,7 +130,7 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
+@@ -52,7 +65,13 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
+ /run/docker\.pid	--	gen_context(system_u:object_r:container_runtime_t,s0)
+ /run/docker\.sock	-s	gen_context(system_u:object_r:container_runtime_t,s0)
+ /run/containerd(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
+-/run/containerd/[^/]+/sandboxes/[^/]+/shm(/.*)?		gen_context(system_u:object_r:container_engine_tmpfs_t,s0)
++#
++# FLATCAR:
++#
++# containerd's CRI mounts each pod's shm tmpfs with context= and the pod's
++# MCS categories; restorecon can neither match nor change that label.
++#
++/run/containerd/[^/]+/sandboxes/[^/]+/shm(/.*)?		<<none>>
+ 
+ /run/incus(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
+ /run/ipcns(/.*)?		gen_context(system_u:object_r:container_runtime_t,s0)
+@@ -89,16 +108,40 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
+ /var/lib/docker(/.*)?		gen_context(system_u:object_r:container_var_lib_t,s0)
+ /var/lib/docker/.*/config\.env	--	gen_context(system_u:object_r:container_ro_file_t,s0)
+ /var/lib/docker/containers/.*/.*\.log	--	gen_context(system_u:object_r:container_log_t,s0)
+-/var/lib/docker/containers/.*/hostname	--	gen_context(system_u:object_r:container_ro_file_t,s0)
+-/var/lib/docker/containers/.*/hosts	--	gen_context(system_u:object_r:container_ro_file_t,s0)
++#
++# FLATCAR:
++#
++# dockerd relabels each container's hostname, hosts and resolv.conf to
++# container_file_t with the container's MCS categories, and mounts the
++# rootfs of running containers (containerd image store) below rootfs/
++# with context= set to the same label. Leave both to the runtime.
++#
++/var/lib/docker/containers/[^/]+/hostname	--	<<none>>
++/var/lib/docker/containers/[^/]+/hosts	--	<<none>>
++/var/lib/docker/containers/[^/]+/resolv\.conf	--	<<none>>
++/var/lib/docker/rootfs/[^/]+/.*		<<none>>
+ /var/lib/docker/init(/.*)?		gen_context(system_u:object_r:container_ro_file_t,s0)
+ /var/lib/docker/overlay(/.*)?		gen_context(system_u:object_r:container_ro_file_t,s0)
+ /var/lib/docker/overlay2(/.*)?		gen_context(system_u:object_r:container_ro_file_t,s0)
+ /var/lib/docker/volumes/[^/]+/.*		gen_context(system_u:object_r:container_file_t,s0)
+ 
+ /var/lib/containerd(/.*)?		gen_context(system_u:object_r:container_var_lib_t,s0)
+-/var/lib/containerd/[^/]+/sandboxes(/.*)?		gen_context(system_u:object_r:container_ro_file_t,s0)
+-/var/lib/containerd/[^/]+/snapshots(/.*)?		gen_context(system_u:object_r:container_ro_file_t,s0)
++#
++# FLATCAR:
++#
++# containerd's CRI relabels each pod's writable snapshot and its sandbox
++# files (hostname, hosts, resolv.conf) to container_file_t with the pod's
++# MCS categories, so any fixed type below these directories is wrong for
++# every running pod, and a restorecon would cut pods off from their own
++# rootfs. Leave the content to the runtime, as for incus rootfs above.
++# The directories keep their type; the engine name transitions for
++# "snapshots" and "sandboxes" in container.te create them with it, and
++# image layers inherit it.
++#
++/var/lib/containerd/[^/]+/sandboxes	-d	gen_context(system_u:object_r:container_ro_file_t,s0)
++/var/lib/containerd/[^/]+/sandboxes/.*		<<none>>
++/var/lib/containerd/[^/]+/snapshots	-d	gen_context(system_u:object_r:container_ro_file_t,s0)
++/var/lib/containerd/[^/]+/snapshots/.*		<<none>>
+ 
+ /var/lib/incus(/.*)?		gen_context(system_u:object_r:container_var_lib_t,s0)
+ /var/lib/incus/storage-pools/[^/]+/containers(/.*)?		gen_context(system_u:object_r:container_file_t,s0)
+@@ -117,7 +160,7 @@ HOME_DIR/\.docker(/.*)?		gen_context(system_u:object_r:container_conf_home_t,s0)
  /var/lib/kubevirt-node-labeller(/.*)?		gen_context(system_u:object_r:container_var_lib_t,s0)
  
  /var/lib/calico(/.*)?		gen_context(system_u:object_r:container_file_t,s0)
@@ -370,7 +430,7 @@ index 52a211b..525a3e7 100644
  ')
 +
 diff --git a/policy/modules/services/container.te b/policy/modules/services/container.te
-index 8464148..76f9c8d 100644
+index 8464148..f7f215f 100644
 --- a/policy/modules/services/container.te
 +++ b/policy/modules/services/container.te
 @@ -84,6 +84,52 @@ gen_tunable(container_use_dri, false)
@@ -489,7 +549,7 @@ index 8464148..76f9c8d 100644
  
  allow container_engine_system_domain container_runtime_t:dir { manage_dir_perms relabel_dir_perms watch };
  allow container_engine_system_domain container_runtime_t:file { mmap_manage_file_perms relabel_file_perms watch };
-@@ -1431,3 +1515,205 @@ optional_policy(`
+@@ -1431,3 +1515,177 @@ optional_policy(`
         unconfined_domain_noaudit(spc_user_t)
         domain_ptrace_all_domains(spc_user_t)
  ')
@@ -606,40 +666,12 @@ index 8464148..76f9c8d 100644
 +filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "snapshots")
 +filetrans_pattern(container_engine_system_domain, container_var_lib_t, container_ro_file_t, dir, "sandboxes")
 +
-+# dockerd with the containerd image store mounts the container rootfs without
-+# a context= mount label, so files keep the layer's container_ro_file_t, and
-+# refpolicy lets only privileged containers enter that type:
-+#
-+# avc:  denied  { entrypoint } for comm="runc:[2:INIT]" path="/bin/true" dev="overlay"
-+#   scontext=system_u:system_r:container_t:s0:c488,c772
-+#   tcontext=system_u:object_r:container_ro_file_t:s0 tclass=file
-+#
-+allow container_t container_ro_file_t:file entrypoint;
-+
-+# The same unlabelled rootfs mount means writes inside the container land on
-+# container_ro_file_t (the layer directories and containerd's upper dir for
-+# the container), and refpolicy gives containers read access only. moby
-+# (daemon/containerd/image_snapshot.go: "TODO: Investigate how we can handle
-+# mountLabel") and containerd's CRI do not set a mount label on the rootfs.
-+# Without this "docker run busybox sh -c 'echo x > /tmp/f'" fails:
-+#
-+# avc:  denied  { write } for comm="sh" name="tmp" dev="overlay"
-+#   scontext=system_u:system_r:container_t:s0:c271,c739
-+#   tcontext=system_u:object_r:container_ro_file_t:s0 tclass=dir
-+# avc:  denied  { add_name } for comm="sh" name="f" (same contexts)
-+# avc:  denied  { create } for comm="sh" name="f"
-+#   scontext=system_u:system_r:container_t:s0:c271,c739
-+#   tcontext=system_u:object_r:container_ro_file_t:s0:c271,c739 tclass=file
-+# avc:  denied  { write } for comm="sh" path="/tmp/f" (same contexts)
-+#
-+# Only the container's own rootfs is reachable through its mount namespace,
-+# and changes to lower layers are copied up, so the shared layers stay intact.
-+#
-+manage_dirs_pattern(container_t, container_ro_file_t, container_ro_file_t)
-+manage_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
-+manage_lnk_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
-+manage_fifo_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
-+manage_sock_files_pattern(container_t, container_ro_file_t, container_ro_file_t)
++# No manage or entrypoint rules for container_t on container_ro_file_t:
++# that type carries no MCS categories, so such rules would let any
++# container write image layers and every other container's rootfs.
++# containerd's CRI, and dockerd with the containerd image store (Flatcar
++# patch in coreos/user-patches/app-containers/docker), mount the rootfs
++# with context=container_file_t and the container's categories instead.
 +
 +# containerd.service creates /run/docker/libcontainerd in ExecStartPre with
 +# mkdir, which runs as initrc_t. Give it the type file_contexts prescribes
