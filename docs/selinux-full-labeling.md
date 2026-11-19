@@ -407,7 +407,7 @@ refpolicy gaps found (details in ADR 0001):
   refpolicy only lets `container_t` read. Worked around with manage rules
   for `container_t` on `container_ro_file_t`. That type carries no MCS
   categories, so writes to container rootfs are not separated between
-  containers by MCS. Revisit in the Kubernetes stage (proper mount label).
+  containers by MCS. Replaced in stage 5 by a proper mount label.
 - Engine name transitions cover podman and docker graph drivers, not
   containerd's `snapshots` and `sandboxes`.
 - The `"volumes"` name transition contradicts refpolicy's own file
@@ -436,7 +436,7 @@ simulated vendor policy change. Data: `.scratch/selinux-stage5/F4-b{1,2,3}`.
   clean on the Kubernetes paths and `/`, except `/var/lib/containerd`:
   containerd's CRI now gives writable snapshots and sandbox files the pod's
   `container_file_t` label with MCS, where `file_contexts` says
-  `container_ro_file_t`. Open: mark those paths `<<none>>` or accept it.
+  `container_ro_file_t`. Those paths are `<<none>>` since stage 5.
 - etcd crash-looped after every reboot: its files carried the categories
   of its old pod (an MCS constraint, no AVC). `/var/lib/etcd` is now
   `container_etcd_file_t` with a `range_transition` to `s0`. Other
@@ -479,3 +479,30 @@ about 200 per boot, all in host domains.
   `systemd-nsresourced` and `systemd-hwdb`.
 - Kubernetes installed outside `/usr` (image-builder's `/opt/bin`) needs
   its own file contexts or a relabel; Flatcar does not ship those.
+
+### Stage 5 done: per-container rootfs labels (2026-11-19, image a25)
+
+kubeadm + Cilium and docker on one VM, first boot and reboot. Data:
+`.scratch/selinux-stage7/a25-B{1,2,2b}`.
+
+- The stage 2 rules letting `container_t` manage and execute
+  `container_ro_file_t` are gone. containerd's CRI already mounts each
+  pod rootfs with `context=container_file_t:<pod MCS>`; a running pod's
+  writable snapshot shows its categories, lower layers stay
+  `container_ro_file_t:s0`.
+- moby 29.9.3 with the containerd image store discarded the mount label
+  (`rwLayer.Mount`). User patch
+  `app-containers/docker/0001-daemon-containerd-apply-the-SELinux-mount-label-to-the-rootfs.patch`
+  adds it to overlay mounts. Without it, `docker run` fails with
+  "exec /bin/sh: permission denied". Candidate for upstream.
+- `<<none>>` in `container.fc` for everything below containerd's
+  `snapshots` and `sandboxes` (the directories keep their type), the CRI
+  shm mounts, docker's per-container `hostname`/`hosts`/`resolv.conf`
+  and `/var/lib/docker/rootfs`. `restorecon -Rn` reports nothing on
+  `/var/lib/containerd`, `/var/lib/docker`, `/var/lib/kubelet` and `/`
+  (`-x`).
+- 0 AVCs. Pods `container_t` with distinct MCS; docker `run`, `exec`,
+  `cp`, `commit`, `build`, `export` pass; `ctr run` is `spc_t` as before.
+- Left: a running docker container's `-json.log` is created
+  `container_var_lib_t`, file contexts say `container_log_t` (harmless).
+  Untested: `scratch` images, the overlay2 graph driver.
